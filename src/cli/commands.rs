@@ -151,8 +151,11 @@ pub enum Commands {
         /// Name for the secret (optional - if not provided, prompts interactively)
         name: Option<String>,
 
+        // Long-only on purpose: the derived short `-d` collided with the
+        // global `-d, --debug`, which made `jaws create` panic on any debug
+        // build and left `-d` ambiguous in release builds.
         /// Optional description
-        #[arg(short, long)]
+        #[arg(long)]
         description: Option<String>,
 
         /// Read value from file instead of editor

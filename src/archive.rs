@@ -6,7 +6,7 @@
 use age::secrecy::SecretString;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Session-scoped cache for the SSH private key passphrase.
@@ -128,7 +128,20 @@ fn create_tar_archive(dir_path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Er
     Ok(archive_data)
 }
 
-/// Extract a tar archive to a directory
+/// Extract a tar archive next to the destination directory.
+///
+/// The archive embeds the secrets directory name, so entries are unpacked into
+/// `dest_path`'s parent.
+///
+/// # Security
+///
+/// `tar::Archive::unpack` already refuses entries with `..` components or
+/// absolute paths, so traversal is handled by the crate. What it does *not* do
+/// is protect the mode: entries carry their own permission bits, so an imported
+/// `.barrel` would otherwise land plaintext secrets at whatever mode the
+/// archive recorded (or the umask default), undoing the 0600 guarantee the rest
+/// of the storage layer maintains. Every extracted file and directory is
+/// therefore tightened here.
 fn extract_tar_archive(
     tar_data: &[u8],
     dest_path: &Path,
@@ -136,11 +149,45 @@ fn extract_tar_archive(
     let cursor = io::Cursor::new(tar_data);
     let mut archive = tar::Archive::new(cursor);
 
+    // Do not honour modes or ownership recorded in the archive.
+    archive.set_preserve_permissions(false);
+    archive.set_preserve_mtime(false);
+    archive.set_overwrite(true);
+
     // Get the parent directory of the destination
     let parent = dest_path.parent().unwrap_or(Path::new("."));
 
-    // Extract to parent directory (the archive contains the secrets dir name)
-    archive.unpack(parent)?;
+    // Collect the extracted paths so we can lock them down afterwards. We
+    // cannot rely on walking `parent` instead: it also holds unrelated files.
+    let mut extracted: Vec<PathBuf> = Vec::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let entry_path = entry.path()?.to_path_buf();
+        // `unpack_in` applies the same traversal checks as `unpack` and
+        // returns false when it refuses an entry.
+        if !entry.unpack_in(parent)? {
+            return Err(format!(
+                "Refusing to extract archive entry outside the destination: {}",
+                entry_path.display()
+            )
+            .into());
+        }
+        extracted.push(parent.join(entry_path));
+    }
+
+    // Tighten deepest-first so directories are still traversable while we work.
+    extracted.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for path in &extracted {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(_) => continue, // entry the archive listed but did not create
+        };
+        if meta.is_dir() {
+            crate::utils::restrict_dir_permissions(path)?;
+        } else if meta.is_file() {
+            crate::utils::restrict_file_permissions(path)?;
+        }
+    }
 
     Ok(())
 }

@@ -3,41 +3,56 @@
 use std::io::Write;
 use std::process::Command;
 
-use super::permissions::restrict_file_permissions;
 use crate::config::Config;
 use crate::error::JawsError;
 
 /// Open an editor to edit a secret value.
 /// If initial_content is provided, it's pre-populated in the temp file.
 /// Returns the content after the editor is closed.
+///
+/// # Security
+///
+/// The scratch file holds the secret in cleartext in a world-writable
+/// directory, so it is created by `tempfile` rather than by hand:
+///
+/// - `O_CREAT | O_EXCL` — cannot be redirected by a pre-planted symlink, and
+///   cannot collide with an attacker-created file.
+/// - mode 0600 **at creation** — the previous code wrote the secret with
+///   `File::create` (0644 under the usual umask) and only chmod'd afterwards.
+/// - a real CSPRNG for the name — the previous suffix came from
+///   `Hasher::finish` on a freshly built `RandomState` hasher, which is not a
+///   documented source of randomness.
 pub fn edit_secret_value(
     config: &Config,
     initial_content: Option<&str>,
 ) -> Result<String, JawsError> {
-    // Create a temp file with a random suffix to avoid predictable names
-    let temp_dir = std::env::temp_dir();
-    let random_suffix: u64 = std::hash::Hasher::finish(&std::hash::BuildHasher::build_hasher(
-        &std::collections::hash_map::RandomState::new(),
-    ));
-    let temp_path = temp_dir.join(format!(".jaws_{}_{}", std::process::id(), random_suffix));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".jaws_").rand_bytes(16);
 
-    // Write initial content if provided, with restrictive permissions
+    #[cfg(unix)]
     {
-        let mut file = std::fs::File::create(&temp_path)?;
-        if let Some(content) = initial_content {
-            file.write_all(content.as_bytes())?;
-        }
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o600));
     }
-    // Set restrictive permissions before opening editor (contains secret data)
-    restrict_file_permissions(&temp_path)?;
+
+    // NamedTempFile removes the file on drop, including on the error paths and
+    // on an early return from `?`.
+    let mut temp = builder
+        .tempfile()
+        .map_err(|e| JawsError::Other(format!("Failed to create temporary file: {}", e)))?;
+
+    if let Some(content) = initial_content {
+        temp.write_all(content.as_bytes())?;
+        temp.flush()?;
+    }
+
+    let temp_path = temp.path().to_path_buf();
 
     // Open editor
     let status = Command::new(config.editor())
         .arg(&temp_path)
         .status()
         .map_err(|e| {
-            // Clean up temp file on editor launch failure
-            let _ = std::fs::remove_file(&temp_path);
             JawsError::Other(format!(
                 "Failed to launch editor '{}': {}. Set a valid editor with 'jaws config set editor <path>'.",
                 config.editor(), e
@@ -45,17 +60,16 @@ pub fn edit_secret_value(
         })?;
 
     if !status.success() {
-        let _ = std::fs::remove_file(&temp_path);
         return Err(JawsError::Other(
             "Editor exited with non-zero status".into(),
         ));
     }
 
-    // Read the result
+    // Read the result. Read by path rather than through our handle: many
+    // editors replace the file (write a new one and rename over it) instead of
+    // writing through the existing descriptor.
     let content = std::fs::read_to_string(&temp_path)?;
 
-    // Clean up temp file
-    let _ = std::fs::remove_file(&temp_path);
-
+    // `temp` drops here, unlinking the file.
     Ok(content)
 }

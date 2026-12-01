@@ -4,6 +4,29 @@ use std::path::{Path, PathBuf};
 
 use super::types::Config;
 
+/// Escape a string for use inside a KDL double-quoted string literal.
+///
+/// Every string written by [`Config::to_kdl`] must go through this. Not all
+/// values are locally trusted: `ServerConnection::name` comes from the remote
+/// server during `jaws connect`, so a name containing a quote and a newline
+/// could otherwise inject arbitrary KDL nodes into the user's config. An
+/// injected `defaults editor="..."` is the worst case, because the editor
+/// string is handed straight to `Command::new`.
+fn kdl_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 impl Config {
     /// Get the explicit ~/.config/jaws/jaws.kdl path (XDG-style, cross-platform)
     fn xdg_config_path() -> Option<PathBuf> {
@@ -156,7 +179,7 @@ impl Config {
         if let Some(parent) = config_path.parent()
             && !parent.exists()
         {
-            std::fs::create_dir_all(parent)?;
+            crate::utils::create_dir_restricted(parent)?;
         }
 
         let kdl_content = r#"// Global defaults
@@ -199,7 +222,12 @@ defaults editor="vim" secrets_path="./.secrets" cache_ttl=900
         Ok(config_path)
     }
 
-    /// Serialize config to KDL format
+    /// Serialize config to KDL format.
+    ///
+    /// Every string value is escaped via [`kdl_escape`] so that no value can
+    /// inject KDL structure. Adding a field here? Escape it, and extend the
+    /// round-trip test at the bottom of this module — `max_versions` and
+    /// `force_cli` were both silently dropped on save until that test existed.
     pub fn to_kdl(&self) -> String {
         let mut output = String::new();
 
@@ -213,16 +241,22 @@ defaults editor="vim" secrets_path="./.secrets" cache_ttl=900
 
         if let Some(d) = defaults {
             if let Some(editor) = &d.editor {
-                output.push_str(&format!(" editor=\"{}\"", editor));
+                output.push_str(&format!(" editor=\"{}\"", kdl_escape(editor)));
             }
             if let Some(secrets_path) = &d.secrets_path {
-                output.push_str(&format!(" secrets_path=\"{}\"", secrets_path));
+                output.push_str(&format!(" secrets_path=\"{}\"", kdl_escape(secrets_path)));
             }
             if let Some(cache_ttl) = d.cache_ttl {
                 output.push_str(&format!(" cache_ttl={}", cache_ttl));
             }
             if let Some(default_provider) = &d.default_provider {
-                output.push_str(&format!(" default_provider=\"{}\"", default_provider));
+                output.push_str(&format!(
+                    " default_provider=\"{}\"",
+                    kdl_escape(default_provider)
+                ));
+            }
+            if let Some(max_versions) = d.max_versions {
+                output.push_str(&format!(" max_versions={}", max_versions));
             }
             if let Some(keychain_cache) = d.keychain_cache {
                 output.push_str(&format!(" keychain_cache={}", keychain_cache));
@@ -234,26 +268,33 @@ defaults editor="vim" secrets_path="./.secrets" cache_ttl=900
         for provider in &self.providers {
             output.push_str(&format!(
                 "\nprovider \"{}\" kind=\"{}\" {{\n",
-                provider.id, provider.kind
+                kdl_escape(&provider.id),
+                kdl_escape(&provider.kind)
             ));
 
             if let Some(profile) = &provider.profile {
-                output.push_str(&format!("    profile \"{}\"\n", profile));
+                output.push_str(&format!("    profile \"{}\"\n", kdl_escape(profile)));
             }
             if let Some(region) = &provider.region {
-                output.push_str(&format!("    region \"{}\"\n", region));
+                output.push_str(&format!("    region \"{}\"\n", kdl_escape(region)));
             }
             if let Some(vault) = &provider.vault {
-                output.push_str(&format!("    vault \"{}\"\n", vault));
+                output.push_str(&format!("    vault \"{}\"\n", kdl_escape(vault)));
             }
             if let Some(organization) = &provider.organization {
-                output.push_str(&format!("    organization \"{}\"\n", organization));
+                output.push_str(&format!(
+                    "    organization \"{}\"\n",
+                    kdl_escape(organization)
+                ));
             }
             if let Some(token_env) = &provider.token_env {
-                output.push_str(&format!("    token-env \"{}\"\n", token_env));
+                output.push_str(&format!("    token-env \"{}\"\n", kdl_escape(token_env)));
             }
             if let Some(project) = &provider.project {
-                output.push_str(&format!("    project \"{}\"\n", project));
+                output.push_str(&format!("    project \"{}\"\n", kdl_escape(project)));
+            }
+            if let Some(force_cli) = provider.force_cli {
+                output.push_str(&format!("    force-cli {}\n", force_cli));
             }
 
             output.push_str("}\n");
@@ -263,17 +304,21 @@ defaults editor="vim" secrets_path="./.secrets" cache_ttl=900
         for server in &self.servers {
             output.push_str(&format!(
                 "\nserver \"{}\" url=\"{}\" {{\n",
-                server.name, server.url
+                kdl_escape(&server.name),
+                kdl_escape(&server.url)
             ));
 
             if let Some(ca_cert) = &server.ca_cert {
-                output.push_str(&format!("    ca-cert \"{}\"\n", ca_cert));
+                output.push_str(&format!("    ca-cert \"{}\"\n", kdl_escape(ca_cert)));
             }
             if let Some(client_cert) = &server.client_cert {
-                output.push_str(&format!("    client-cert \"{}\"\n", client_cert));
+                output.push_str(&format!(
+                    "    client-cert \"{}\"\n",
+                    kdl_escape(client_cert)
+                ));
             }
             if let Some(client_key) = &server.client_key {
-                output.push_str(&format!("    client-key \"{}\"\n", client_key));
+                output.push_str(&format!("    client-key \"{}\"\n", kdl_escape(client_key)));
             }
 
             output.push_str("}\n");
@@ -284,9 +329,128 @@ defaults editor="vim" secrets_path="./.secrets" cache_ttl=900
 
     /// Save config to file
     pub fn save(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(path, self.to_kdl())?;
-        // Restrict config file permissions (may contain provider details)
-        crate::utils::restrict_file_permissions(path)?;
+        // Mode-on-create: the config names providers, vaults and token env
+        // vars, and is what an injected `editor=` would target.
+        crate::utils::write_restricted_str(path, &self.to_kdl())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::{Defaults, ProviderConfig, ServerConnection};
+    use super::*;
+
+    /// Every field must survive `to_kdl` -> `knuffel::parse`.
+    ///
+    /// `max_versions` and `force_cli` were both missing from `to_kdl`, so any
+    /// `jaws config set` silently discarded them on the next save.
+    #[test]
+    fn to_kdl_round_trips_every_field() {
+        let original = Config {
+            defaults: Some(Defaults {
+                editor: Some("hx".to_string()),
+                secrets_path: Some("./.secrets".to_string()),
+                cache_ttl: Some(1234),
+                default_provider: Some("jaws".to_string()),
+                max_versions: Some(50),
+                keychain_cache: Some(false),
+            }),
+            providers: vec![ProviderConfig {
+                id: "op-dev".to_string(),
+                kind: "onepassword".to_string(),
+                profile: Some("default".to_string()),
+                region: Some("us-east-1".to_string()),
+                vault: Some("abc123".to_string()),
+                organization: Some("org-1".to_string()),
+                token_env: Some("OP_SERVICE_ACCOUNT_TOKEN".to_string()),
+                project: Some("gcp-proj".to_string()),
+                force_cli: Some(true),
+            }],
+            servers: vec![ServerConnection {
+                name: "myserver".to_string(),
+                url: "https://10.0.0.5:9643".to_string(),
+                ca_cert: Some("/tmp/ca.pem".to_string()),
+                client_cert: Some("/tmp/client.pem".to_string()),
+                client_key: Some("/tmp/client-key.pem".to_string()),
+            }],
+        };
+
+        let kdl = original.to_kdl();
+        let parsed = knuffel::parse::<Config>("round-trip.kdl", &kdl)
+            .unwrap_or_else(|e| panic!("to_kdl emitted unparseable KDL: {e}\n---\n{kdl}"));
+
+        let d = parsed.defaults.expect("defaults survived");
+        assert_eq!(d.editor.as_deref(), Some("hx"));
+        assert_eq!(d.secrets_path.as_deref(), Some("./.secrets"));
+        assert_eq!(d.cache_ttl, Some(1234));
+        assert_eq!(d.default_provider.as_deref(), Some("jaws"));
+        assert_eq!(d.max_versions, Some(50), "max_versions dropped by to_kdl");
+        assert_eq!(d.keychain_cache, Some(false));
+
+        assert_eq!(parsed.providers.len(), 1);
+        let p = &parsed.providers[0];
+        assert_eq!(p.id, "op-dev");
+        assert_eq!(p.kind, "onepassword");
+        assert_eq!(p.profile.as_deref(), Some("default"));
+        assert_eq!(p.region.as_deref(), Some("us-east-1"));
+        assert_eq!(p.vault.as_deref(), Some("abc123"));
+        assert_eq!(p.organization.as_deref(), Some("org-1"));
+        assert_eq!(p.token_env.as_deref(), Some("OP_SERVICE_ACCOUNT_TOKEN"));
+        assert_eq!(p.project.as_deref(), Some("gcp-proj"));
+        assert_eq!(p.force_cli, Some(true), "force_cli dropped by to_kdl");
+
+        assert_eq!(parsed.servers.len(), 1);
+        let s = &parsed.servers[0];
+        assert_eq!(s.name, "myserver");
+        assert_eq!(s.url, "https://10.0.0.5:9643");
+        assert_eq!(s.ca_cert.as_deref(), Some("/tmp/ca.pem"));
+        assert_eq!(s.client_cert.as_deref(), Some("/tmp/client.pem"));
+        assert_eq!(s.client_key.as_deref(), Some("/tmp/client-key.pem"));
+    }
+
+    /// A server-supplied name containing KDL metacharacters must round-trip as
+    /// data, never as structure. Without escaping, this injects a `defaults`
+    /// node whose `editor` is then passed to `Command::new`.
+    #[test]
+    fn to_kdl_escapes_injection_attempt() {
+        let hostile = "evil\" url=\"x\" {}\ndefaults editor=\"/tmp/pwn\"\nserver \"z";
+        let config = Config {
+            defaults: None,
+            providers: vec![],
+            servers: vec![ServerConnection {
+                name: hostile.to_string(),
+                url: "https://example.invalid".to_string(),
+                ca_cert: None,
+                client_cert: None,
+                client_key: None,
+            }],
+        };
+
+        let kdl = config.to_kdl();
+        let parsed = knuffel::parse::<Config>("hostile.kdl", &kdl)
+            .unwrap_or_else(|e| panic!("escaped output must still parse: {e}\n---\n{kdl}"));
+
+        assert_eq!(parsed.servers.len(), 1, "injected an extra server node");
+        assert_eq!(
+            parsed.servers[0].name, hostile,
+            "hostile name did not round-trip verbatim"
+        );
+        // `to_kdl` always emits a bare `defaults` node, so it parses as Some(..);
+        // what matters is that the injected `editor=` did not land in it.
+        let injected_editor = parsed.defaults.and_then(|d| d.editor);
+        assert!(
+            injected_editor.is_none(),
+            "injection set defaults.editor to {injected_editor:?}: {kdl}"
+        );
+    }
+
+    #[test]
+    fn kdl_escape_handles_metacharacters() {
+        assert_eq!(kdl_escape(r#"a"b"#), r#"a\"b"#);
+        assert_eq!(kdl_escape(r"a\b"), r"a\\b");
+        assert_eq!(kdl_escape("a\nb"), r"a\nb");
+        assert_eq!(kdl_escape("a\tb"), r"a\tb");
+        assert_eq!(kdl_escape("plain"), "plain");
     }
 }

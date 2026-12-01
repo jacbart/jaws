@@ -3332,6 +3332,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
+ "tempfile",
  "time",
  "tokio",
  "tokio-rustls",
@@ -3342,6 +3343,7 @@ dependencies = [
  "tower",
  "uuid",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

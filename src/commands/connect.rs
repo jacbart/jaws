@@ -48,8 +48,10 @@ pub async fn handle_connect(
         } else {
             // Interactive mode — require explicit confirmation
             eprint!("Trust this server? [y/N] ");
+            // The prompt goes to stderr, so flush stderr — flushing stdout left
+            // the prompt buffered until after the read on a piped stderr.
             use std::io::Write;
-            std::io::stdout().flush()?;
+            std::io::stderr().flush()?;
 
             let mut input = String::new();
             std::io::stdin().read_line(&mut input)?;
@@ -76,7 +78,25 @@ pub async fn handle_connect(
         .map_err(|e| format!("Enrollment failed: {}", e))?;
 
     let resp = response.into_inner();
-    let server_name = name.unwrap_or(resp.server_name.clone());
+
+    // When --name is omitted we fall back to the name the *server* chose, so
+    // this value is attacker-controlled. Validate before it reaches the config
+    // file or the filesystem.
+    let server_name = match name {
+        Some(explicit) => {
+            crate::client::validate_server_name(&explicit)?;
+            explicit
+        }
+        None => {
+            crate::client::validate_server_name(&resp.server_name).map_err(|e| {
+                format!(
+                    "Server reported an unusable name: {e}\n\
+                     Re-run with --name <name> to choose one yourself."
+                )
+            })?;
+            resp.server_name.clone()
+        }
+    };
 
     eprintln!(
         "Enrolled with server '{}' as '{}'",
@@ -89,7 +109,7 @@ pub async fn handle_connect(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
 
-    let client_paths = ClientPaths::new(&jaws_config_dir, &server_name);
+    let client_paths = ClientPaths::new(&jaws_config_dir, &server_name)?;
 
     // Save the CA cert, signed client cert, and our private key
     client_paths.save(&resp.ca_cert_pem, &resp.client_cert_pem, &client_key_pem)?;
@@ -170,7 +190,7 @@ pub async fn handle_disconnect(
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let client_paths = ClientPaths::new(&jaws_config_dir, server_name);
+    let client_paths = ClientPaths::new(&jaws_config_dir, server_name)?;
     if client_paths.dir.exists() {
         std::fs::remove_dir_all(&client_paths.dir)?;
         eprintln!(

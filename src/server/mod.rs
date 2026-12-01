@@ -66,9 +66,14 @@ pub async fn run_server(
     // Generate an enrollment token and write it to a restricted file
     // instead of logging it (so centralized log collectors don't capture it).
     let token = enrollment.generate_token()?;
-    let token_path = config.secrets_path().join("server").join("enrollment.token");
-    fs::write(&token_path, &token)?;
-    crate::utils::restrict_file_permissions(&token_path)?;
+    let token_path = config
+        .secrets_path()
+        .join("server")
+        .join("enrollment.token");
+    if let Some(parent) = token_path.parent() {
+        crate::utils::create_dir_restricted(parent)?;
+    }
+    crate::utils::write_restricted_str(&token_path, &token)?;
 
     eprintln!();
     eprintln!("=== Enrollment Token ===");
@@ -197,9 +202,14 @@ pub fn generate_and_print_token(config: &Config, repo: &SecretRepository) -> Res
     let token = enrollment.generate_token()?;
 
     // Write to restricted file as well as stdout
-    let token_path = config.secrets_path().join("server").join("enrollment.token");
-    fs::write(&token_path, &token)?;
-    crate::utils::restrict_file_permissions(&token_path)?;
+    let token_path = config
+        .secrets_path()
+        .join("server")
+        .join("enrollment.token");
+    if let Some(parent) = token_path.parent() {
+        crate::utils::create_dir_restricted(parent)?;
+    }
+    crate::utils::write_restricted_str(&token_path, &token)?;
 
     println!("{}", token);
     eprintln!("Token written to: {}", token_path.display());

@@ -16,7 +16,7 @@ use time::OffsetDateTime;
 
 use crate::debug_eprintln;
 use crate::error::JawsError;
-use crate::utils::restrict_file_permissions;
+use crate::utils::write_restricted_str;
 
 /// Default validity period for the CA certificate (10 years).
 const CA_VALIDITY_DAYS: i64 = 3650;
@@ -231,17 +231,18 @@ pub fn generate_csr(client_name: &str) -> Result<(String, String), JawsError> {
 pub fn init_server_pki(secrets_path: &Path, san_entries: &[String]) -> Result<PkiPaths, JawsError> {
     let paths = PkiPaths::new(secrets_path);
 
-    // Create PKI directory
-    fs::create_dir_all(&paths.dir)?;
+    // Create PKI directory. 0700: it holds the CA private key, and a 0755
+    // directory would expose the names of everything in it.
+    crate::utils::create_dir_restricted(&paths.dir)?;
 
     // Generate CA if it doesn't exist
     if !paths.ca_exists() {
         debug_eprintln!("Generating new Certificate Authority...");
         let (ca_cert_pem, ca_key_pem) = generate_ca()?;
-        fs::write(&paths.ca_cert, &ca_cert_pem)?;
-        fs::write(&paths.ca_key, &ca_key_pem)?;
-        restrict_file_permissions(&paths.ca_key)?;
-        restrict_file_permissions(&paths.ca_cert)?;
+        // write_restricted, not write-then-chmod: the CA key is valid for ten
+        // years, so even a brief 0644 window is worth closing.
+        write_restricted_str(&paths.ca_cert, &ca_cert_pem)?;
+        write_restricted_str(&paths.ca_key, &ca_key_pem)?;
         debug_eprintln!("  CA certificate: {}", paths.ca_cert.display());
     }
 
@@ -252,10 +253,8 @@ pub fn init_server_pki(secrets_path: &Path, san_entries: &[String]) -> Result<Pk
         let ca_key_pem = fs::read_to_string(&paths.ca_key)?;
         let (server_cert_pem, server_key_pem) =
             generate_server_cert(&ca_cert_pem, &ca_key_pem, san_entries)?;
-        fs::write(&paths.server_cert, &server_cert_pem)?;
-        fs::write(&paths.server_key, &server_key_pem)?;
-        restrict_file_permissions(&paths.server_key)?;
-        restrict_file_permissions(&paths.server_cert)?;
+        write_restricted_str(&paths.server_cert, &server_cert_pem)?;
+        write_restricted_str(&paths.server_key, &server_key_pem)?;
         debug_eprintln!("  Server certificate: {}", paths.server_cert.display());
         debug_eprintln!("  SANs: {:?}", san_entries);
     }

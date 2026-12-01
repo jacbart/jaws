@@ -67,6 +67,10 @@ http = "1"
 time = "=0.3.47"
 hostname = "0.4"
 indicatif = "0.17"
+# Secret material: explicit zeroization of decrypted credentials held in memory.
+zeroize = { version = "1", features = ["zeroize_derive"] }
+# Secret material: O_EXCL + mode-on-create temp files for the $EDITOR round-trip.
+tempfile = "3"
 
 # Optional vendored OpenSSL for cross-compilation
 openssl = { version = "0.10", features = ["vendored"], optional = true }

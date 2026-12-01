@@ -286,14 +286,24 @@ pub struct ClientPaths {
 
 impl ClientPaths {
     /// Compute client cert paths for a named server under the given config dir.
-    pub fn new(config_dir: &Path, server_name: &str) -> Self {
+    /// Compute client cert paths for a named server under the given config dir.
+    ///
+    /// `server_name` is **not** trusted: `jaws connect` falls back to the name
+    /// the remote server reports, so it is validated here before it is allowed
+    /// to influence a path. Note that `Path::join` discards the base entirely
+    /// when given an absolute component, so an unchecked name like
+    /// `/home/you/.ssh` would make `dir` exactly that — and `save()` writes
+    /// three files into `dir` while `jaws disconnect` calls `remove_dir_all`
+    /// on it.
+    pub fn new(config_dir: &Path, server_name: &str) -> Result<Self, JawsError> {
+        validate_server_name(server_name)?;
         let dir = config_dir.join("clients").join(server_name);
-        Self {
+        Ok(Self {
             ca_cert: dir.join("ca.pem"),
             client_cert: dir.join("client.pem"),
             client_key: dir.join("client-key.pem"),
             dir,
-        }
+        })
     }
 
     /// Whether all client cert files exist.
@@ -308,13 +318,122 @@ impl ClientPaths {
         client_cert_pem: &str,
         client_key_pem: &str,
     ) -> Result<(), JawsError> {
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(&self.ca_cert, ca_cert_pem)?;
-        std::fs::write(&self.client_cert, client_cert_pem)?;
-        std::fs::write(&self.client_key, client_key_pem)?;
-        crate::utils::restrict_file_permissions(&self.client_key)?;
-        crate::utils::restrict_file_permissions(&self.ca_cert)?;
-        crate::utils::restrict_file_permissions(&self.client_cert)?;
+        // 0700 directory + mode-on-create files: this holds the client
+        // private key, so it must never exist at the umask default.
+        crate::utils::create_dir_restricted(&self.dir)?;
+        crate::utils::write_restricted_str(&self.ca_cert, ca_cert_pem)?;
+        crate::utils::write_restricted_str(&self.client_cert, client_cert_pem)?;
+        crate::utils::write_restricted_str(&self.client_key, client_key_pem)?;
         Ok(())
+    }
+}
+
+/// Maximum length of a server name. Generous for a hostname-ish label, short
+/// enough to keep the resulting path well inside any platform limit.
+const MAX_SERVER_NAME_LEN: usize = 64;
+
+/// Validate a server name before it is used as a path segment or a config key.
+///
+/// Accepts only `[A-Za-z0-9._-]`, which is enough for hostnames and nicknames
+/// while excluding path separators, `..`, NUL, and anything that could escape
+/// the `clients/` directory. Rejecting is always safe here: the user can pass
+/// `--name` to `jaws connect` to choose their own.
+pub fn validate_server_name(server_name: &str) -> Result<(), JawsError> {
+    if server_name.is_empty() {
+        return Err(JawsError::validation(
+            "Server name cannot be empty. Pass --name to choose one.",
+        ));
+    }
+    if server_name.len() > MAX_SERVER_NAME_LEN {
+        return Err(JawsError::validation(format!(
+            "Server name is too long ({} chars, max {}). Pass --name to choose a shorter one.",
+            server_name.len(),
+            MAX_SERVER_NAME_LEN
+        )));
+    }
+    // Rejects ".", ".." and any other all-dots name: none are usable as a
+    // path segment, and "." / ".." are outright traversal.
+    if server_name.chars().all(|c| c == '.') {
+        return Err(JawsError::validation(format!(
+            "Server name {:?} is not allowed. Pass --name to choose one.",
+            server_name
+        )));
+    }
+    if let Some(bad) = server_name
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-'))
+    {
+        return Err(JawsError::validation(format!(
+            "Server name {:?} contains an unsupported character {:?}. \
+             Only letters, digits, '.', '_' and '-' are allowed. \
+             Pass --name to choose one.",
+            server_name, bad
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_hostile_server_names() {
+        // Each of these, unchecked, lets a remote server pick where
+        // ClientPaths::save writes and where `jaws disconnect` deletes.
+        for bad in [
+            "",               // empty
+            ".",              // this directory
+            "..",             // parent
+            "...",            // all-dots
+            "/home/you/.ssh", // absolute: Path::join discards the base
+            "../../etc",      // traversal
+            "a/b",            // separator
+            "a\\b",           // windows separator
+            "a\0b",           // NUL
+            "has space",      // would need quoting downstream
+            "quote\"name",    // KDL metacharacter
+            "new\nline",      // KDL structure
+        ] {
+            assert!(
+                validate_server_name(bad).is_err(),
+                "should have rejected {bad:?}"
+            );
+        }
+
+        let too_long = "a".repeat(MAX_SERVER_NAME_LEN + 1);
+        assert!(validate_server_name(&too_long).is_err(), "length cap");
+    }
+
+    #[test]
+    fn accepts_reasonable_server_names() {
+        for ok in [
+            "myserver",
+            "my-server",
+            "my_server",
+            "jaws.example.com",
+            "box01",
+            &"a".repeat(MAX_SERVER_NAME_LEN),
+        ] {
+            assert!(
+                validate_server_name(ok).is_ok(),
+                "should have accepted {ok:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_paths_stay_under_the_config_dir() {
+        let base = Path::new("/home/you/.config/jaws");
+
+        // An absolute name must be refused rather than silently relocating the
+        // whole path -- this is the Path::join foot-gun.
+        assert!(ClientPaths::new(base, "/home/you/.ssh").is_err());
+        assert!(ClientPaths::new(base, "../../../tmp").is_err());
+
+        let paths = ClientPaths::new(base, "myserver").expect("valid name");
+        assert!(paths.dir.starts_with(base), "escaped base: {:?}", paths.dir);
+        assert_eq!(paths.dir, base.join("clients").join("myserver"));
+        assert!(paths.client_key.starts_with(&paths.dir));
     }
 }

@@ -118,7 +118,7 @@ Arguments:
 
 Options:
   -c, --config <PATH>              Path to config file (overrides default search paths)
-  -d, --description <DESCRIPTION>  Optional description
+      --description <DESCRIPTION>  Optional description
   -f, --file <FILE>                Read value from file instead of editor
   -h, --help                       Print help
 ```

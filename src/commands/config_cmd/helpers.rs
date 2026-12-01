@@ -54,7 +54,7 @@ pub(super) fn store_pending_credentials(
     let (method, method_tag, ssh_fingerprint) = prompt_encryption_method()?;
 
     let secrets_path = config.secrets_path();
-    std::fs::create_dir_all(&secrets_path)?;
+    crate::utils::create_dir_restricted(&secrets_path)?;
     let conn = init_db(&config.db_path())?;
     let repo = SecretRepository::new(conn);
 

@@ -55,8 +55,7 @@ pub async fn handle_pull(
     let session = Arc::new(session);
 
     // Map from display string to secret info (provider_id, secret_id, api_ref, display_name, hash)
-    let secret_map: Arc<Mutex<HashMap<String, SecretEntry>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let secret_map: Arc<Mutex<HashMap<String, SecretEntry>>> = Arc::new(Mutex::new(HashMap::new()));
 
     // Spawn tasks for each provider to stream secrets to TUI
     for provider in providers {
@@ -472,7 +471,11 @@ async fn handle_pull_by_name(
     let _download = repo
         .get_latest_download(secret.id)?
         .ok_or("Failed to get download record")?;
-    let file_path = working_file_path(&config.secrets_path(), &secret.provider_id, &secret.display_name);
+    let file_path = working_file_path(
+        &config.secrets_path(),
+        &secret.provider_id,
+        &secret.display_name,
+    );
 
     println!("Downloaded: {}://{}", provider_id, secret_name);
 
@@ -533,7 +536,9 @@ pub async fn handle_pull_inject(
     if secret_refs.is_empty() {
         // No secrets to inject, just output the template as-is
         if let Some(output) = output_path {
-            std::fs::write(output, &template_content)?;
+            // Same owner-only mode as the resolved path below, so one command
+            // does not produce two different modes depending on its input.
+            crate::utils::write_restricted_str(output, &template_content)?;
             eprintln!(
                 "No secret placeholders found. Output written to: {}",
                 output.display()
@@ -670,7 +675,9 @@ pub async fn handle_pull_inject(
 
     // Write output
     if let Some(output) = output_path {
-        std::fs::write(output, &output_content)?;
+        // This is the rendered template: every resolved secret in cleartext.
+        // Must be owner-only, and must never exist at the umask default.
+        crate::utils::write_restricted_str(output, &output_content)?;
         eprintln!(
             "Injected {} value(s). Output written to: {}",
             resolved.len(),

@@ -9,10 +9,21 @@ const SCHEMA_VERSION: i32 = 6;
 
 /// Initialize the database at the given path, creating tables if needed.
 pub fn init_db(path: &Path) -> Result<Connection, JawsError> {
+    // Lock the containing directory down first. SQLite creates its own sidecar
+    // files (`-journal`, and `-wal`/`-shm` under other journal modes) at the
+    // umask default, and those hold verbatim database pages -- secret names,
+    // api_refs, the operations log, the encrypted credential blobs. We cannot
+    // chmod files SQLite has not created yet, so 0700 on the directory is what
+    // actually protects them.
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::utils::create_dir_restricted(parent)?;
+    }
+
     let conn = Connection::open(path)?;
 
-    // Restrict database file permissions to owner-only (contains encrypted credentials)
-    let _ = crate::utils::restrict_file_permissions(path);
+    // Restrict the database file itself (contains encrypted credentials).
+    // Not `let _ =`: silently leaving the DB world-readable is not acceptable.
+    crate::utils::restrict_file_permissions(path)?;
 
     // Enable foreign keys
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;

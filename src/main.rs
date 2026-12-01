@@ -1,7 +1,5 @@
 //! jaws CLI - A tool for managing secrets from multiple providers.
 
-use std::fs;
-
 use clap::Parser;
 
 use jaws::DbProvider;
@@ -222,7 +220,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Ensure secrets directory exists
-    fs::create_dir_all(config.secrets_path())?;
+    jaws::utils::create_dir_restricted(&config.secrets_path())?;
 
     // Initialize database
     let conn = init_db(&config.db_path())?;

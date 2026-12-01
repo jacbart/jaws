@@ -110,7 +110,7 @@ pub async fn handle_interactive_generate(
     if let Some(parent) = config_path.parent()
         && !parent.exists()
     {
-        std::fs::create_dir_all(parent)?;
+        crate::utils::create_dir_restricted(parent)?;
     }
 
     // Save config

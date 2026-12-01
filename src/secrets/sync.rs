@@ -107,7 +107,11 @@ pub fn save_one(
 
     let existing = repo.find_secret_by_provider_and_name(provider_id, name)?;
     let is_local_jaws = provider_id == "jaws";
-    let pushed_stamp = if is_local_jaws { Some(Utc::now()) } else { None };
+    let pushed_stamp = if is_local_jaws {
+        Some(Utc::now())
+    } else {
+        None
+    };
 
     match existing {
         None => {
@@ -258,8 +262,10 @@ pub async fn push_one(
                              or `jaws push --force {}://{}` (overwrites the remote).",
                             &remote_hash[..8.min(remote_hash.len())],
                             &prev[..8.min(prev.len())],
-                            secret.provider_id, secret.display_name,
-                            secret.provider_id, secret.display_name,
+                            secret.provider_id,
+                            secret.display_name,
+                            secret.provider_id,
+                            secret.display_name,
                         ),
                     };
                 }
@@ -283,22 +289,28 @@ pub async fn push_one(
     let content = match crate::secrets::storage::load_secret_file(secrets_root, &download.filename)
     {
         Ok(c) => c,
-        Err(_) => match read_working_file(secrets_root, &secret.provider_id, &secret.display_name) {
-            Ok(c) => c,
-            Err(e) => {
-                return PushOutcome::Failed {
-                    provider_id: secret.provider_id.clone(),
-                    name: secret.display_name.clone(),
-                    error: e.to_string(),
-                };
+        Err(_) => {
+            match read_working_file(secrets_root, &secret.provider_id, &secret.display_name) {
+                Ok(c) => c,
+                Err(e) => {
+                    return PushOutcome::Failed {
+                        provider_id: secret.provider_id.clone(),
+                        name: secret.display_name.clone(),
+                        error: e.to_string(),
+                    };
+                }
             }
-        },
+        }
     };
 
     // Either create (placeholder) or update.
     let result = if placeholder {
         match provider
-            .create(&secret.display_name, &content, secret.description.as_deref())
+            .create(
+                &secret.display_name,
+                &content,
+                secret.description.as_deref(),
+            )
             .await
         {
             Ok(new_ref) => {
@@ -322,7 +334,11 @@ pub async fn push_one(
                 if msg.contains("ResourceNotFound") || msg.contains("not found") {
                     // Remote was deleted out-of-band — fall back to create.
                     match provider
-                        .create(&secret.display_name, &content, secret.description.as_deref())
+                        .create(
+                            &secret.display_name,
+                            &content,
+                            secret.description.as_deref(),
+                        )
                         .await
                     {
                         Ok(new_ref) => {
@@ -409,10 +425,7 @@ pub async fn push_all(
 
 /// Compare the working dir against the DB and return per-secret status entries
 /// (new / modified / unchanged / orphan / unpushed).
-pub fn status(
-    repo: &SecretRepository,
-    secrets_root: &Path,
-) -> Result<Vec<StatusEntry>, JawsError> {
+pub fn status(repo: &SecretRepository, secrets_root: &Path) -> Result<Vec<StatusEntry>, JawsError> {
     let mut out = Vec::new();
     let working = scan_working_dir(secrets_root)?;
 
@@ -495,9 +508,8 @@ pub fn write_working_only(
 ) -> Result<PathBuf, JawsError> {
     let path = working_file_path(secrets_root, provider_id, name);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::utils::create_dir_restricted(parent)?;
     }
-    std::fs::write(&path, content)?;
-    crate::utils::restrict_file_permissions(&path)?;
+    crate::utils::write_restricted_str(&path, content)?;
     Ok(path)
 }

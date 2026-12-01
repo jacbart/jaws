@@ -9,8 +9,7 @@
 //! current version; older archives preserve prior versions verbatim.
 
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::JawsError;
@@ -35,15 +34,27 @@ pub fn hash_api_ref(api_ref: &str) -> String {
 
 /// Sanitize a display name for use as a filesystem path segment.
 /// Replaces path separators, spaces, and special characters with underscores.
+///
+/// `.` and `..` are rejected outright (mapped to `_` and `__`). `/` is already
+/// replaced, so a traversal cannot currently escape by more than one level via
+/// this function — but a bare `..` segment is exactly the kind of thing the
+/// next caller would not think to check, so it is handled here.
 pub fn sanitize_filename(name: &str) -> String {
-    name.chars()
+    let sanitized: String = name
+        .chars()
         .map(|c| match c {
             '/' | '\\' | ' ' => '_',
             ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' => c,
             _ => '_',
         })
-        .collect()
+        .collect();
+
+    // Never return a path segment that means "this directory" or "the parent".
+    if sanitized.chars().all(|c| c == '.') {
+        return "_".repeat(sanitized.len());
+    }
+    sanitized
 }
 
 /// Compute SHA256 hash of secret content (for change detection).
@@ -123,20 +134,17 @@ pub fn write_secret_version(
     let archive = version_archive_path(secrets_path, provider_id, name, version);
     let working = working_file_path(secrets_path, provider_id, name);
 
+    // 0700 on the directories too: the file contents are protected by 0600,
+    // but a 0755 tree leaks every provider and secret name to local users.
     if let Some(parent) = archive.parent() {
-        fs::create_dir_all(parent)?;
+        crate::utils::create_dir_restricted(parent)?;
     }
     if let Some(parent) = working.parent() {
-        fs::create_dir_all(parent)?;
+        crate::utils::create_dir_restricted(parent)?;
     }
 
-    let mut f = File::create(&archive)?;
-    f.write_all(content.as_bytes())?;
-    crate::utils::restrict_file_permissions(&archive)?;
-
-    let mut f = File::create(&working)?;
-    f.write_all(content.as_bytes())?;
-    crate::utils::restrict_file_permissions(&working)?;
+    crate::utils::write_restricted_str(&archive, content)?;
+    crate::utils::write_restricted_str(&working, content)?;
 
     let content_hash = compute_content_hash(content);
     Ok((archive_relpath(provider_id, name, version), content_hash))
@@ -317,7 +325,10 @@ mod tests {
             write_secret_version(&tmp, "jaws", "demo", 1, "hello-world").expect("write");
         assert_eq!(relpath, ".versions/jaws/demo/v1");
         assert_eq!(hash, compute_content_hash("hello-world"));
-        assert_eq!(load_secret_file(&tmp, &relpath).expect("read"), "hello-world");
+        assert_eq!(
+            load_secret_file(&tmp, &relpath).expect("read"),
+            "hello-world"
+        );
         assert_eq!(
             read_working_file(&tmp, "jaws", "demo").expect("read working"),
             "hello-world"
@@ -333,6 +344,9 @@ mod tests {
         );
         assert_eq!(parse_legacy_filename("invalid"), None);
         assert_eq!(parse_legacy_filename("name_short_1"), None);
-        assert_eq!(parse_legacy_filename("name_a1b2c3d4e5f6g7h8_notanumber"), None);
+        assert_eq!(
+            parse_legacy_filename("name_a1b2c3d4e5f6g7h8_notanumber"),
+            None
+        );
     }
 }

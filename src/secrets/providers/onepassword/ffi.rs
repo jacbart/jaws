@@ -7,6 +7,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::env;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::client::OpClient;
@@ -563,55 +564,71 @@ impl OnePasswordSdkClient {
         Ok(result)
     }
 
+    /// Locate and `dlopen` the 1Password UniFFI core library.
+    ///
+    /// # Security
+    ///
+    /// Every candidate path here must be absolute or resolved by the dynamic
+    /// loader's own trusted search path. `dlopen` on a *relative* path resolves
+    /// against the current working directory and runs the library's ELF
+    /// constructors immediately — so a relative candidate would let anyone who
+    /// can drop a file into a directory you run `jaws` from execute code inside
+    /// the process that holds your decrypted secrets. That matters here because
+    /// `jaws` is meant to be run per-project (`secrets_path` defaults to
+    /// `./.secrets`), so running it inside a freshly cloned repo is normal.
+    ///
+    /// For local development against a `cargo build`ed core, set
+    /// `JAWS_ONEPASSWORD_DEV_LIB_PATH=target/release` — it is canonicalized to
+    /// an absolute path before use and is opt-in, never a silent fallback.
     fn load_library() -> Result<libloading::Library, Box<dyn std::error::Error + Send + Sync>> {
-        // Check environment variable first (set by nix wrapper)
-        if let Ok(path) = env::var("ONEPASSWORD_LIB_PATH") {
-            // The path might point to the directory or directly to the file
-            let paths_to_try = if path.ends_with(".so") || path.ends_with(".dylib") {
-                vec![path.clone()]
-            } else {
-                let lib_name = if cfg!(target_os = "macos") {
-                    "libop_uniffi_core.dylib"
-                } else {
-                    "libop_uniffi_core.so"
-                };
-                vec![format!("{}/{}", path, lib_name), path.clone()]
-            };
-
-            for p in &paths_to_try {
-                if let Ok(lib) = unsafe { libloading::Library::new(p) } {
-                    return Ok(lib);
-                }
-            }
-        }
-
-        // Try the target directory (where corteq-onepassword puts it)
         let lib_name = if cfg!(target_os = "macos") {
             "libop_uniffi_core.dylib"
         } else {
             "libop_uniffi_core.so"
         };
 
-        let target_paths = [
-            format!("target/release/{}", lib_name),
-            format!("target/debug/{}", lib_name),
-            format!("target/release/deps/{}", lib_name),
-            format!("target/debug/deps/{}", lib_name),
-        ];
+        // Resolve a caller-supplied directory-or-file into absolute candidates.
+        // A path that does not exist is dropped rather than handed to dlopen.
+        let absolute_candidates = |raw: &str| -> Vec<PathBuf> {
+            let base = Path::new(raw);
+            let candidates = if raw.ends_with(".so") || raw.ends_with(".dylib") {
+                vec![base.to_path_buf()]
+            } else {
+                vec![base.join(lib_name), base.to_path_buf()]
+            };
+            candidates
+                .into_iter()
+                .filter_map(|p| std::fs::canonicalize(p).ok())
+                .collect()
+        };
 
-        for path in &target_paths {
-            if let Ok(lib) = unsafe { libloading::Library::new(path) } {
-                return Ok(lib);
+        // 1. Explicit path from the environment (set by the nix wrapper).
+        if let Ok(path) = env::var("ONEPASSWORD_LIB_PATH") {
+            for p in absolute_candidates(&path) {
+                if let Ok(lib) = unsafe { libloading::Library::new(&p) } {
+                    return Ok(lib);
+                }
             }
         }
 
-        // Try system paths
+        // 2. Opt-in development override, canonicalized to absolute.
+        if let Ok(path) = env::var("JAWS_ONEPASSWORD_DEV_LIB_PATH") {
+            for p in absolute_candidates(&path) {
+                if let Ok(lib) = unsafe { libloading::Library::new(&p) } {
+                    return Ok(lib);
+                }
+            }
+        }
+
+        // 3. Bare name: resolved by the dynamic loader's search path
+        //    (DT_RUNPATH, /etc/ld.so.cache, the default dirs) — never the CWD.
         if let Ok(lib) = unsafe { libloading::Library::new(lib_name) } {
             return Ok(lib);
         }
 
         Err(format!(
-            "Could not find {}. Set ONEPASSWORD_LIB_PATH environment variable.",
+            "Could not find {}. Set ONEPASSWORD_LIB_PATH to the directory \
+             containing it (or to the file itself).",
             lib_name
         )
         .into())
@@ -869,7 +886,10 @@ impl OnePasswordSdkClient {
 
 #[async_trait]
 impl OpClient for OnePasswordSdkClient {
-    async fn resolve_secret(&self, reference: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    async fn resolve_secret(
+        &self,
+        reference: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let invocation = Invocation {
             invocation: InvocationInner {
                 client_id: self.client_id,
@@ -896,23 +916,41 @@ impl OpClient for OnePasswordSdkClient {
         Ok(response)
     }
 
-    async fn list_vaults(&self) -> Result<Vec<VaultOverview>, Box<dyn std::error::Error + Send + Sync>> {
+    async fn list_vaults(
+        &self,
+    ) -> Result<Vec<VaultOverview>, Box<dyn std::error::Error + Send + Sync>> {
         self.list_vaults()
     }
 
-    async fn find_vault(&self, name_or_id: &str) -> Result<VaultOverview, Box<dyn std::error::Error + Send + Sync>> {
+    async fn find_vault(
+        &self,
+        name_or_id: &str,
+    ) -> Result<VaultOverview, Box<dyn std::error::Error + Send + Sync>> {
         self.find_vault(name_or_id)
     }
 
-    async fn list_items(&self, vault_id: &str, _vault_name: &str) -> Result<Vec<ItemOverview>, Box<dyn std::error::Error + Send + Sync>> {
+    async fn list_items(
+        &self,
+        vault_id: &str,
+        _vault_name: &str,
+    ) -> Result<Vec<ItemOverview>, Box<dyn std::error::Error + Send + Sync>> {
         self.list_items(vault_id)
     }
 
-    async fn get_item(&self, vault_id: &str, _vault_name: &str, item_ref: &str) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
+    async fn get_item(
+        &self,
+        vault_id: &str,
+        _vault_name: &str,
+        item_ref: &str,
+    ) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
         self.get_item(vault_id, item_ref)
     }
 
-    async fn create_item(&self, item: &Item, _vault_name: &str) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
+    async fn create_item(
+        &self,
+        item: &Item,
+        _vault_name: &str,
+    ) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
         self.create_item(item)
     }
 
@@ -960,15 +998,33 @@ impl OpClient for OnePasswordSdkClient {
         Ok(())
     }
 
-    async fn delete_item(&self, vault_id: &str, _vault_name: &str, item_ref: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn delete_item(
+        &self,
+        vault_id: &str,
+        _vault_name: &str,
+        item_ref: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.delete_item(vault_id, item_ref)
     }
 
-    async fn archive_item(&self, vault_id: &str, _vault_name: &str, item_ref: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn archive_item(
+        &self,
+        vault_id: &str,
+        _vault_name: &str,
+        item_ref: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.archive_item(vault_id, item_ref)
     }
 
-    fn format_item_ref(&self, _vault_name: &str, vault_id: &str, _item_title: &str, item_id: &str, _field_title: &str, field_id: &str) -> String {
+    fn format_item_ref(
+        &self,
+        _vault_name: &str,
+        vault_id: &str,
+        _item_title: &str,
+        item_id: &str,
+        _field_title: &str,
+        field_id: &str,
+    ) -> String {
         format!("op://{}/{}/{}", vault_id, item_id, field_id)
     }
 }
