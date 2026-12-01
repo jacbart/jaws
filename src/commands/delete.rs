@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use crate::cli::DeleteScope;
 use crate::config::Config;
 use crate::db::SecretRepository;
-use crate::secrets::storage::{delete_all_archives, delete_working_file};
 use crate::secrets::Provider;
+use crate::secrets::storage::{delete_all_archives, delete_working_file};
 use crate::utils::parse_secret_ref;
 
 /// Handle the unified delete command - can delete local, remote, or both
@@ -261,12 +261,23 @@ async fn delete_local(
     }
 
     // Delete working file and every version archive.
-    let working_path =
-        crate::secrets::storage::working_file_path(&config.secrets_path(), &secret.provider_id, &secret.display_name);
+    let working_path = crate::secrets::storage::working_file_path(
+        &config.secrets_path(),
+        &secret.provider_id,
+        &secret.display_name,
+    );
     let mut deleted_files = if working_path.exists() { 1 } else { 0 };
-    let _ = delete_working_file(&config.secrets_path(), &secret.provider_id, &secret.display_name);
+    let _ = delete_working_file(
+        &config.secrets_path(),
+        &secret.provider_id,
+        &secret.display_name,
+    );
     deleted_files += all_downloads.len();
-    let _ = delete_all_archives(&config.secrets_path(), &secret.provider_id, &secret.display_name);
+    let _ = delete_all_archives(
+        &config.secrets_path(),
+        &secret.provider_id,
+        &secret.display_name,
+    );
 
     // Delete DB records (downloads are deleted via CASCADE when secret is deleted)
     repo.delete_secret(secret.id)?;
@@ -330,8 +341,16 @@ async fn delete_remote(
     // longer shows the deleted secret.
     if let Ok(Some(secret)) = repo.find_secret_by_provider_and_name(provider_id, secret_name) {
         let downloads = repo.list_downloads(secret.id).unwrap_or_default();
-        let _ = delete_working_file(&config.secrets_path(), &secret.provider_id, &secret.display_name);
-        let _ = delete_all_archives(&config.secrets_path(), &secret.provider_id, &secret.display_name);
+        let _ = delete_working_file(
+            &config.secrets_path(),
+            &secret.provider_id,
+            &secret.display_name,
+        );
+        let _ = delete_all_archives(
+            &config.secrets_path(),
+            &secret.provider_id,
+            &secret.display_name,
+        );
         let _ = repo.delete_secret(secret.id);
         if !downloads.is_empty() {
             println!(

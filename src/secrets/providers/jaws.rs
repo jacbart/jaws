@@ -16,8 +16,8 @@ use crate::db::{SecretInput, SecretRepository, init_db};
 use crate::error::JawsError;
 use crate::secrets::manager::SecretManager;
 use crate::secrets::storage::{
-    compute_content_hash, delete_all_archives, delete_working_file, hash_api_ref,
-    load_secret_file, read_working_file, write_secret_version,
+    compute_content_hash, delete_all_archives, delete_working_file, hash_api_ref, load_secret_file,
+    read_working_file, write_secret_version,
 };
 
 /// Local secret manager that stores secrets in the jaws secrets directory.
@@ -86,7 +86,11 @@ impl SecretManager for JawsSecretManager {
             .ok_or_else(|| JawsError::not_found(format!("Secret not found: {}", api_ref)))?;
         // Prefer the user-editable working file; fall back to the latest archive
         // (e.g. if the user removed the working file but kept history).
-        match read_working_file(&self.secrets_path, &secret.provider_id, &secret.display_name) {
+        match read_working_file(
+            &self.secrets_path,
+            &secret.provider_id,
+            &secret.display_name,
+        ) {
             Ok(c) => Ok(c),
             Err(_) => {
                 let download = repo
@@ -196,8 +200,16 @@ impl SecretManager for JawsSecretManager {
             .get_secret_by_api_ref(&self.id, api_ref)?
             .ok_or_else(|| JawsError::not_found(format!("Secret not found: {}", api_ref)))?;
 
-        delete_working_file(&self.secrets_path, &secret.provider_id, &secret.display_name)?;
-        delete_all_archives(&self.secrets_path, &secret.provider_id, &secret.display_name)?;
+        delete_working_file(
+            &self.secrets_path,
+            &secret.provider_id,
+            &secret.display_name,
+        )?;
+        delete_all_archives(
+            &self.secrets_path,
+            &secret.provider_id,
+            &secret.display_name,
+        )?;
 
         let name = secret.display_name.clone();
         repo.delete_secret(secret.id)?;

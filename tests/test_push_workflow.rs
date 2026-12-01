@@ -10,7 +10,7 @@ use jaws::error::JawsError;
 use jaws::secrets::manager::SecretManager;
 use jaws::secrets::providers::Provider;
 use jaws::secrets::storage::working_file_path;
-use jaws::secrets::sync::{push_all, save_all, PushOutcome, SaveOutcome};
+use jaws::secrets::sync::{PushOutcome, SaveOutcome, push_all, save_all};
 use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, Mutex};
@@ -35,7 +35,10 @@ impl MockRemote {
         self.inner.lock().unwrap().clone()
     }
     fn set_remote(&self, name: &str, value: &str) {
-        self.inner.lock().unwrap().insert(name.to_string(), value.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), value.to_string());
     }
 }
 
@@ -80,7 +83,10 @@ impl SecretManager for MockRemote {
         value: &str,
         _description: Option<&str>,
     ) -> Result<String, JawsError> {
-        self.inner.lock().unwrap().insert(name.to_string(), value.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), value.to_string());
         let ref_to_return = self
             .create_returns
             .lock()
@@ -100,7 +106,10 @@ impl SecretManager for MockRemote {
         if !exists {
             return Err(JawsError::not_found(format!("not found: {}", name)));
         }
-        self.inner.lock().unwrap().insert(name.clone(), value.to_string());
+        self.inner
+            .lock()
+            .unwrap()
+            .insert(name.clone(), value.to_string());
         Ok(api_ref.to_string())
     }
     async fn delete(&self, _name: &str, _force: bool) -> Result<(), JawsError> {
@@ -194,7 +203,11 @@ async fn save_does_not_touch_remote_push_does() {
     let (_saves, pushes) = push_all(&providers, &repo, &config.secrets_path(), None, None)
         .await
         .unwrap();
-    assert!(pushes.iter().any(|p| matches!(p, PushOutcome::Pushed { .. })));
+    assert!(
+        pushes
+            .iter()
+            .any(|p| matches!(p, PushOutcome::Pushed { .. }))
+    );
     assert_eq!(
         mock.snapshot().get("api-key").map(String::as_str),
         Some("second-content")
@@ -232,7 +245,11 @@ async fn push_detects_remote_drift_conflict() {
     assert_eq!(pushes.len(), 1);
     match &pushes[0] {
         PushOutcome::Conflict { reason, .. } => {
-            assert!(reason.contains("drifted") || reason.contains("changed"), "conflict reason should hint at remote drift: {}", reason);
+            assert!(
+                reason.contains("drifted") || reason.contains("changed"),
+                "conflict reason should hint at remote drift: {}",
+                reason
+            );
         }
         other => panic!("expected Conflict, got {:?}", other),
     }

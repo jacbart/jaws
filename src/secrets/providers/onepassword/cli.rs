@@ -20,13 +20,13 @@ impl OpCliClient {
     }
 
     pub async fn is_available() -> bool {
-        let args = vec!["vault".to_string(), "list".to_string(), "--format".to_string(), "json".to_string()];
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            run_op(args),
-        )
-        .await
-        {
+        let args = vec![
+            "vault".to_string(),
+            "list".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+        ];
+        match tokio::time::timeout(std::time::Duration::from_secs(30), run_op(args)).await {
             Ok(Ok(_)) => true,
             _ => false,
         }
@@ -56,7 +56,7 @@ async fn run_op(args: Vec<String>) -> Result<Vec<u8>, String> {
 async fn run_op_with_retry(args: Vec<String>, timeout_secs: u64) -> Result<Vec<u8>, String> {
     let max_retries = 3;
     let mut delay = std::time::Duration::from_secs(1);
-    
+
     for attempt in 0..=max_retries {
         match tokio::time::timeout(
             std::time::Duration::from_secs(timeout_secs),
@@ -69,8 +69,12 @@ async fn run_op_with_retry(args: Vec<String>, timeout_secs: u64) -> Result<Vec<u
                 // Check if it's an auth error
                 if e.contains("account is not signed in") || e.contains("not signed in") {
                     if attempt < max_retries {
-                        debug_eprintln!("  Authentication required, retrying in {}s... (attempt {}/{})", 
-                            delay.as_secs(), attempt + 1, max_retries);
+                        debug_eprintln!(
+                            "  Authentication required, retrying in {}s... (attempt {}/{})",
+                            delay.as_secs(),
+                            attempt + 1,
+                            max_retries
+                        );
                         tokio::time::sleep(delay).await;
                         delay *= 2; // Exponential backoff
                         continue;
@@ -87,7 +91,7 @@ async fn run_op_with_retry(args: Vec<String>, timeout_secs: u64) -> Result<Vec<u
             Err(_) => return Err(format!("op CLI timed out after {}s", timeout_secs)),
         }
     }
-    
+
     Err("Max retries exceeded".to_string())
 }
 
@@ -284,7 +288,11 @@ fn op_item_overview_to_item_overview(item: &OpItemOverview) -> ItemOverview {
         .iter()
         .map(|u| Website {
             url: u.url.clone(),
-            label: if u.primary { "primary".to_string() } else { String::new() },
+            label: if u.primary {
+                "primary".to_string()
+            } else {
+                String::new()
+            },
             autofill_behavior: String::new(),
         })
         .collect();
@@ -308,7 +316,11 @@ fn op_item_to_item(item: &OpItem) -> Item {
         .iter()
         .map(|f| ItemField {
             id: f.id.clone(),
-            title: if f.label.is_empty() { f.id.clone() } else { f.label.clone() },
+            title: if f.label.is_empty() {
+                f.id.clone()
+            } else {
+                f.label.clone()
+            },
             section_id: None,
             field_type: map_field_type(&f.field_type),
             value: f.value.clone(),
@@ -320,7 +332,11 @@ fn op_item_to_item(item: &OpItem) -> Item {
         .iter()
         .map(|u| Website {
             url: u.url.clone(),
-            label: if u.primary { "primary".to_string() } else { String::new() },
+            label: if u.primary {
+                "primary".to_string()
+            } else {
+                String::new()
+            },
             autofill_behavior: String::new(),
         })
         .collect();
@@ -378,38 +394,68 @@ fn op_item_to_item(item: &OpItem) -> Item {
 
 #[async_trait]
 impl OpClient for OpCliClient {
-    async fn resolve_secret(&self, reference: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    async fn resolve_secret(
+        &self,
+        reference: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let args = vec!["read".to_string(), reference.to_string()];
-        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(String::from_utf8_lossy(&stdout).trim().to_string())
     }
 
-    async fn list_vaults(&self) -> Result<Vec<VaultOverview>, Box<dyn std::error::Error + Send + Sync>> {
-        let args = vec!["vault".to_string(), "list".to_string(), "--format".to_string(), "json".to_string()];
-        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_vaults: Vec<OpVault> = parse_op_json(&stdout).map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+    async fn list_vaults(
+        &self,
+    ) -> Result<Vec<VaultOverview>, Box<dyn std::error::Error + Send + Sync>> {
+        let args = vec![
+            "vault".to_string(),
+            "list".to_string(),
+            "--format".to_string(),
+            "json".to_string(),
+        ];
+        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let op_vaults: Vec<OpVault> = parse_op_json(&stdout)
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(op_vaults.iter().map(op_vault_to_overview).collect())
     }
 
-    async fn find_vault(&self, name_or_id: &str) -> Result<VaultOverview, Box<dyn std::error::Error + Send + Sync>> {
+    async fn find_vault(
+        &self,
+        name_or_id: &str,
+    ) -> Result<VaultOverview, Box<dyn std::error::Error + Send + Sync>> {
         let vaults = self.list_vaults().await?;
 
         if let Some(vault) = vaults.iter().find(|v| v.id == name_or_id) {
             return Ok(vault.clone());
         }
 
-        if let Some(vault) = vaults.iter().find(|v| v.title.to_lowercase() == name_or_id.to_lowercase()) {
+        if let Some(vault) = vaults
+            .iter()
+            .find(|v| v.title.to_lowercase() == name_or_id.to_lowercase())
+        {
             return Ok(vault.clone());
         }
 
         Err(format!(
             "Vault '{}' not found. Available vaults: {}",
             name_or_id,
-            vaults.iter().map(|v| format!("{} ({})", v.title, v.id)).collect::<Vec<_>>().join(", ")
-        ).into())
+            vaults
+                .iter()
+                .map(|v| format!("{} ({})", v.title, v.id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .into())
     }
 
-    async fn list_items(&self, _vault_id: &str, vault_name: &str) -> Result<Vec<ItemOverview>, Box<dyn std::error::Error + Send + Sync>> {
+    async fn list_items(
+        &self,
+        _vault_id: &str,
+        vault_name: &str,
+    ) -> Result<Vec<ItemOverview>, Box<dyn std::error::Error + Send + Sync>> {
         let args = vec![
             "item".to_string(),
             "list".to_string(),
@@ -418,12 +464,23 @@ impl OpClient for OpCliClient {
             "--format".to_string(),
             "json".to_string(),
         ];
-        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_items: Vec<OpItemOverview> = parse_op_json(&stdout).map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        Ok(op_items.iter().map(op_item_overview_to_item_overview).collect())
+        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let op_items: Vec<OpItemOverview> = parse_op_json(&stdout)
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        Ok(op_items
+            .iter()
+            .map(op_item_overview_to_item_overview)
+            .collect())
     }
 
-    async fn get_item(&self, _vault_id: &str, vault_name: &str, item_ref: &str) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
+    async fn get_item(
+        &self,
+        _vault_id: &str,
+        vault_name: &str,
+        item_ref: &str,
+    ) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
         let args = vec![
             "item".to_string(),
             "get".to_string(),
@@ -433,12 +490,19 @@ impl OpClient for OpCliClient {
             "--format".to_string(),
             "json".to_string(),
         ];
-        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_item: OpItem = parse_op_json(&stdout).map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let op_item: OpItem = parse_op_json(&stdout)
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(op_item_to_item(&op_item))
     }
 
-    async fn create_item(&self, item: &Item, vault_name: &str) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
+    async fn create_item(
+        &self,
+        item: &Item,
+        vault_name: &str,
+    ) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
         let category_str = category_to_op_string(&item.category);
 
         let field_args: Vec<String> = item
@@ -479,8 +543,11 @@ impl OpClient for OpCliClient {
 
         args.extend(field_args);
 
-        let stdout = run_op_with_retry(args, WRITE_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_item: OpItem = parse_op_json(&stdout).map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let stdout = run_op_with_retry(args, WRITE_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        let op_item: OpItem = parse_op_json(&stdout)
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(op_item_to_item(&op_item))
     }
 
@@ -508,11 +575,18 @@ impl OpClient for OpCliClient {
             field_assignment,
         ];
 
-        run_op_with_retry(args, WRITE_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        run_op_with_retry(args, WRITE_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(())
     }
 
-    async fn delete_item(&self, _vault_id: &str, vault_name: &str, item_ref: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn delete_item(
+        &self,
+        _vault_id: &str,
+        vault_name: &str,
+        item_ref: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let args = vec![
             "item".to_string(),
             "delete".to_string(),
@@ -521,11 +595,18 @@ impl OpClient for OpCliClient {
             vault_name.to_string(),
         ];
 
-        run_op_with_retry(args, READ_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        run_op_with_retry(args, READ_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(())
     }
 
-    async fn archive_item(&self, _vault_id: &str, vault_name: &str, item_ref: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    async fn archive_item(
+        &self,
+        _vault_id: &str,
+        vault_name: &str,
+        item_ref: &str,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let args = vec![
             "item".to_string(),
             "delete".to_string(),
@@ -535,11 +616,21 @@ impl OpClient for OpCliClient {
             "--archive".to_string(),
         ];
 
-        run_op_with_retry(args, READ_TIMEOUT_SECS).await.map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+        run_op_with_retry(args, READ_TIMEOUT_SECS)
+            .await
+            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
         Ok(())
     }
 
-    fn format_item_ref(&self, _vault_name: &str, vault_id: &str, _item_title: &str, item_id: &str, _field_title: &str, field_id: &str) -> String {
+    fn format_item_ref(
+        &self,
+        _vault_name: &str,
+        vault_id: &str,
+        _item_title: &str,
+        item_id: &str,
+        _field_title: &str,
+        field_id: &str,
+    ) -> String {
         format!("op://{}/{}/{}", vault_id, item_id, field_id)
     }
 }

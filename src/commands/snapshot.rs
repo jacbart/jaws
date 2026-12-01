@@ -33,7 +33,11 @@ pub fn check_and_snapshot(
     secret: &DbSecret,
     download: &DbDownload,
 ) -> Result<SnapshotResult, Box<dyn std::error::Error>> {
-    if !working_file_exists(&config.secrets_path(), &secret.provider_id, &secret.display_name) {
+    if !working_file_exists(
+        &config.secrets_path(),
+        &secret.provider_id,
+        &secret.display_name,
+    ) {
         return Ok(SnapshotResult {
             secret_name: secret.display_name.clone(),
             provider_id: secret.provider_id.clone(),
@@ -96,7 +100,11 @@ pub fn check_and_snapshot(
 
 /// True iff the working file's hash differs from the latest recorded hash.
 pub fn is_dirty(config: &Config, secret: &DbSecret, download: &DbDownload) -> bool {
-    if !working_file_exists(&config.secrets_path(), &secret.provider_id, &secret.display_name) {
+    if !working_file_exists(
+        &config.secrets_path(),
+        &secret.provider_id,
+        &secret.display_name,
+    ) {
         return false;
     }
     match read_working_file(

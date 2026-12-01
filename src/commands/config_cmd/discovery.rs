@@ -7,8 +7,8 @@ use std::process::Command;
 use ff::{FuzzyFinderSession, TuiConfig};
 
 use crate::config::{Config, ProviderConfig};
-use crate::secrets::{BitwardenSecretManager, OnePasswordSecretManager};
 use crate::secrets::providers::onepassword::cli::OpCliClient;
+use crate::secrets::{BitwardenSecretManager, OnePasswordSecretManager};
 
 use super::helpers::{PendingCredential, confirm, prompt};
 
@@ -137,7 +137,9 @@ pub(super) async fn discover_and_add_onepassword(
     if has_token {
         println!("Found {}. Discovering vaults...", op_token_env);
 
-        match OnePasswordSecretManager::from_sdk("op-discovery".to_string(), None, op_token_env).await {
+        match OnePasswordSecretManager::from_sdk("op-discovery".to_string(), None, op_token_env)
+            .await
+        {
             Ok(manager) => match manager.list_vaults() {
                 Ok(vaults) if !vaults.is_empty() => {
                     println!("Found {} vault(s).", vaults.len());
@@ -223,7 +225,13 @@ pub(super) async fn discover_and_add_onepassword(
         println!("1Password CLI integration detected (desktop app). Discovering vaults...");
 
         let cli_client = OpCliClient::new();
-        let temp_manager = match OnePasswordSecretManager::new("op-discovery".to_string(), None, Box::new(cli_client)).await {
+        let temp_manager = match OnePasswordSecretManager::new(
+            "op-discovery".to_string(),
+            None,
+            Box::new(cli_client),
+        )
+        .await
+        {
             Ok(m) => m,
             Err(e) => {
                 println!("Could not initialize 1Password CLI client: {}", e);
@@ -292,7 +300,9 @@ pub(super) async fn discover_and_add_onepassword(
     } else {
         println!("No 1Password authentication available.");
         println!("  Set {} for service account access,", op_token_env);
-        println!("  or enable 'Integrate with 1Password CLI' in the 1Password desktop app (Settings > Developer).");
+        println!(
+            "  or enable 'Integrate with 1Password CLI' in the 1Password desktop app (Settings > Developer)."
+        );
     }
 
     Ok(config.providers.len() - initial_count)

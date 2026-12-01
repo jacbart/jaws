@@ -14,13 +14,13 @@ use crate::error::JawsError;
 
 use google_cloud_secretmanager_v1::client::SecretManagerService;
 
+use super::onepassword::OpClient;
+use super::onepassword::cli::OpCliClient;
+use super::onepassword::ffi::OnePasswordSdkClient;
 use super::{
     AwsSecretManager, BitwardenSecretManager, GcpSecretManager, JawsSecretManager,
     OnePasswordSecretManager, Provider,
 };
-use super::onepassword::cli::OpCliClient;
-use super::onepassword::ffi::OnePasswordSdkClient;
-use super::onepassword::OpClient;
 
 /// Detect and initialize all available providers.
 /// The jaws provider is always available and is added first.
@@ -254,7 +254,8 @@ fn try_restore_credential_to_env(
             }
             debug_eprintln!(
                 "  Restored {} from encrypted storage for provider '{}'",
-                env_var, provider_id
+                env_var,
+                provider_id
             );
             true
         }
@@ -350,10 +351,9 @@ async fn init_onepassword_all_vaults(
 
         let vault_client = create_op_client(config, repo, use_keychain, cache_ttl, secrets_path)
             .await
-            .ok_or_else(|| JawsError::provider(
-                "onepassword",
-                "No 1Password authentication available",
-            ))?;
+            .ok_or_else(|| {
+                JawsError::provider("onepassword", "No 1Password authentication available")
+            })?;
 
         match OnePasswordSecretManager::new(provider_id, Some(vault_id), vault_client).await {
             Ok(manager) => {

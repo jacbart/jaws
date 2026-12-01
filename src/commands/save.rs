@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::db::SecretRepository;
-use crate::secrets::sync::{save_all, save_one, SaveOutcome};
+use crate::secrets::sync::{SaveOutcome, save_all, save_one};
 use crate::utils::parse_secret_ref;
 
 /// Handle `jaws save`.
@@ -33,7 +33,11 @@ fn print_outcomes(outcomes: &[SaveOutcome]) {
     let mut unchanged = 0;
     for o in outcomes {
         match o {
-            SaveOutcome::Created { provider_id, name, version } => {
+            SaveOutcome::Created {
+                provider_id,
+                name,
+                version,
+            } => {
                 println!("  created {}://{} v{}", provider_id, name, version);
                 created += 1;
             }
@@ -56,7 +60,9 @@ fn print_outcomes(outcomes: &[SaveOutcome]) {
         }
     }
     if outcomes.is_empty() {
-        println!("No secrets found under secrets/. Create one with `mkdir -p .secrets/secrets/jaws && $EDITOR .secrets/secrets/jaws/my-secret`, then run `jaws save`.");
+        println!(
+            "No secrets found under secrets/. Create one with `mkdir -p .secrets/secrets/jaws && $EDITOR .secrets/secrets/jaws/my-secret`, then run `jaws save`."
+        );
     } else {
         println!(
             "\nSave complete: {} created, {} updated, {} unchanged",

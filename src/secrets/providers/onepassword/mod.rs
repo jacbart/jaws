@@ -1,20 +1,17 @@
-pub mod client;
 pub mod cli;
+pub mod client;
 pub mod ffi;
 
 use crate::error::JawsError;
 use crate::secrets::manager::SecretManager;
 use async_trait::async_trait;
 use client::SharedSdkClient;
-use ffi::{
-    Item, ItemCategory, ItemField, ItemFieldType, OnePasswordSdkClient,
-    VaultOverview,
-};
+use ffi::{Item, ItemCategory, ItemField, ItemFieldType, OnePasswordSdkClient, VaultOverview};
 use futures::stream::{self, Stream, StreamExt};
 use std::fmt;
 
-pub use client::OpClient;
 pub use cli::OpCliClient;
+pub use client::OpClient;
 
 const REF_SEPARATOR: &str = "|||";
 
@@ -424,22 +421,32 @@ async fn list_items_for_stream(
     vault_id: String,
     vault_name: String,
 ) -> Result<Vec<String>, Box<dyn std::error::Error + Send>> {
-    let items = sdk_client.list_items(&vault_id, &vault_name).await.map_err(|e| {
-        Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send>
-    })?;
+    let items = sdk_client
+        .list_items(&vault_id, &vault_name)
+        .await
+        .map_err(|e| {
+            Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send>
+        })?;
 
     // Fetch full item details concurrently (up to 10 at a time)
-    let refs_results: Vec<Result<Vec<String>, Box<dyn std::error::Error + Send>>> = 
+    let refs_results: Vec<Result<Vec<String>, Box<dyn std::error::Error + Send>>> =
         stream::iter(items)
             .map(|item| {
                 let sdk_client = sdk_client.clone();
                 let vault_id = vault_id.clone();
                 let vault_name = vault_name.clone();
                 async move {
-                    let full_item = sdk_client.get_item(&vault_id, &vault_name, &item.id).await.map_err(|e| {
-                        Box::new(std::io::Error::other(e.to_string())) as Box<dyn std::error::Error + Send>
-                    })?;
-                    Ok(build_secret_refs_for_item(full_item, &vault_id, &vault_name, &sdk_client).await)
+                    let full_item = sdk_client
+                        .get_item(&vault_id, &vault_name, &item.id)
+                        .await
+                        .map_err(|e| {
+                            Box::new(std::io::Error::other(e.to_string()))
+                                as Box<dyn std::error::Error + Send>
+                        })?;
+                    Ok(
+                        build_secret_refs_for_item(full_item, &vault_id, &vault_name, &sdk_client)
+                            .await,
+                    )
                 }
             })
             .buffer_unordered(10)

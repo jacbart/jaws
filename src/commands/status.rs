@@ -2,7 +2,7 @@
 
 use crate::config::Config;
 use crate::db::SecretRepository;
-use crate::secrets::sync::{status, StatusEntry};
+use crate::secrets::sync::{StatusEntry, status};
 
 /// Handle `jaws status`. Read-only.
 pub fn handle_status(
@@ -19,7 +19,9 @@ pub fn handle_status(
 
     for e in entries {
         match e {
-            StatusEntry::New { provider_id, name } => news.push(format!("{}://{}", provider_id, name)),
+            StatusEntry::New { provider_id, name } => {
+                news.push(format!("{}://{}", provider_id, name))
+            }
             StatusEntry::Modified { provider_id, name } => {
                 modified.push(format!("{}://{}", provider_id, name))
             }

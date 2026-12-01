@@ -158,7 +158,8 @@ impl EnrollmentManager {
             Ok(n) if n > 0 => {
                 debug_eprintln!(
                     "  Replaced existing client '{}' ({} old record(s) removed)",
-                    client_name, n
+                    client_name,
+                    n
                 );
             }
             _ => {}

@@ -13,8 +13,8 @@ pub use providers::{
 };
 #[allow(unused_imports)]
 pub use storage::{
-    archive_relpath, compute_content_hash, delete_all_archives, delete_working_file,
+    WorkingFile, archive_relpath, compute_content_hash, delete_all_archives, delete_working_file,
     get_secret_path, hash_api_ref, load_secret_file, read_working_file, scan_working_dir,
     version_archive_path, working_file_exists, working_file_path, working_relpath,
-    write_secret_version, WorkingFile,
+    write_secret_version,
 };

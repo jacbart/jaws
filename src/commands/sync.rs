@@ -140,7 +140,12 @@ pub async fn sync_provider(
             }
             Err(e) => {
                 let msg = e.to_string();
-                eprintln!("  {} [{}]: Warning - {}", provider.id(), provider.kind(), msg);
+                eprintln!(
+                    "  {} [{}]: Warning - {}",
+                    provider.id(),
+                    provider.kind(),
+                    msg
+                );
                 if JawsError::is_auth_error(&msg) {
                     break;
                 }

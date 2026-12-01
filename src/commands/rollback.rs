@@ -6,8 +6,8 @@ use chrono::Utc;
 
 use crate::config::Config;
 use crate::db::SecretRepository;
-use crate::secrets::storage::{load_secret_file, working_file_path, write_secret_version};
 use crate::secrets::Provider;
+use crate::secrets::storage::{load_secret_file, working_file_path, write_secret_version};
 use crate::utils::parse_secret_ref;
 
 use super::snapshot::{check_and_snapshot, is_dirty};
@@ -201,15 +201,17 @@ async fn handle_local_rollback(
     };
 
     // Read the old version's archive
-    let content = load_secret_file(&config.secrets_path(), &target_download.filename).map_err(
-        |_| {
+    let content =
+        load_secret_file(&config.secrets_path(), &target_download.filename).map_err(|_| {
             format!(
                 "Version {} archive not found at: {}\nThe file may have been deleted.",
                 target_download.version,
-                config.secrets_path().join(&target_download.filename).display()
+                config
+                    .secrets_path()
+                    .join(&target_download.filename)
+                    .display()
             )
-        },
-    )?;
+        })?;
 
     // Compare using DB-stored hashes rather than re-hashing the file from
     // disk. The file on disk may have been modified in-place by an editor

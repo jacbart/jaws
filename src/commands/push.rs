@@ -5,9 +5,9 @@ use std::process::Command;
 
 use crate::config::Config;
 use crate::db::SecretRepository;
-use crate::secrets::storage::working_file_path;
-use crate::secrets::sync::{push_all, save_all, PushOutcome, SaveOutcome};
 use crate::secrets::Provider;
+use crate::secrets::storage::working_file_path;
+use crate::secrets::sync::{PushOutcome, SaveOutcome, push_all, save_all};
 use crate::utils::parse_secret_ref;
 
 /// Handle the push command.
@@ -84,7 +84,11 @@ fn collect_editor_targets(
         if !seen.insert(secret.id) {
             continue;
         }
-        let p = working_file_path(&config.secrets_path(), &secret.provider_id, &secret.display_name);
+        let p = working_file_path(
+            &config.secrets_path(),
+            &secret.provider_id,
+            &secret.display_name,
+        );
         out.push(p.to_string_lossy().to_string());
     }
     Ok(out)
@@ -95,7 +99,11 @@ fn print_save_summary(saves: &[SaveOutcome]) {
     let mut upd_count = 0;
     for s in saves {
         match s {
-            SaveOutcome::Created { provider_id, name, version } => {
+            SaveOutcome::Created {
+                provider_id,
+                name,
+                version,
+            } => {
                 println!("  saved {}://{} v{} (new)", provider_id, name, version);
                 new_count += 1;
             }
@@ -131,16 +139,29 @@ fn print_push_summary(pushes: &[PushOutcome]) {
     let mut failed = 0;
     for p in pushes {
         match p {
-            PushOutcome::Pushed { provider_id, name, version, .. } => {
+            PushOutcome::Pushed {
+                provider_id,
+                name,
+                version,
+                ..
+            } => {
                 println!("  pushed {}://{} v{} -> remote", provider_id, name, version);
                 pushed += 1;
             }
             PushOutcome::UpToDate { .. } => {}
-            PushOutcome::Conflict { provider_id, name, reason } => {
+            PushOutcome::Conflict {
+                provider_id,
+                name,
+                reason,
+            } => {
                 eprintln!("  CONFLICT {}://{}: {}", provider_id, name, reason);
                 conflicts += 1;
             }
-            PushOutcome::Failed { provider_id, name, error } => {
+            PushOutcome::Failed {
+                provider_id,
+                name,
+                error,
+            } => {
                 eprintln!("  FAILED {}://{}: {}", provider_id, name, error);
                 failed += 1;
             }

@@ -109,7 +109,7 @@ impl SecretRepository {
     /// cases where api_ref changes (e.g., from name-based to ID-based references).
     pub fn upsert_secret(&self, secret: &SecretInput) -> Result<i64, JawsError> {
         let conn = self.conn.lock().map_err(lock_err)?;
-        
+
         // First, check if a secret exists with the same provider_id and display_name
         let existing_id: Option<i64> = conn
             .query_row(
@@ -118,7 +118,7 @@ impl SecretRepository {
                 |row| row.get(0),
             )
             .optional()?;
-        
+
         if let Some(id) = existing_id {
             // Update existing secret with new api_ref and other fields
             conn.execute(
@@ -155,14 +155,14 @@ impl SecretRepository {
                     secret.remote_updated_at.map(|dt| dt.to_rfc3339()),
                 ],
             )?;
-            
+
             // Get the ID of the newly inserted row
             let id: i64 = conn.query_row(
                 "SELECT id FROM secrets WHERE provider_id = ? AND display_name = ?",
                 params![secret.provider_id, secret.display_name],
                 |row| row.get(0),
             )?;
-            
+
             Ok(id)
         }
     }
@@ -566,11 +566,7 @@ impl SecretRepository {
     }
 
     /// Stamp `pushed_at` on a download row, marking it synced to the remote.
-    pub fn mark_pushed(
-        &self,
-        download_id: i64,
-        at: DateTime<Utc>,
-    ) -> Result<(), JawsError> {
+    pub fn mark_pushed(&self, download_id: i64, at: DateTime<Utc>) -> Result<(), JawsError> {
         let conn = self.conn.lock().map_err(lock_err)?;
         conn.execute(
             "UPDATE downloads SET pushed_at = ?1 WHERE id = ?2",

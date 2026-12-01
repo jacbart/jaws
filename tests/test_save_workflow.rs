@@ -3,10 +3,8 @@
 
 use jaws::config::{Config, Defaults};
 use jaws::db::{DbProvider, SecretRepository};
-use jaws::secrets::storage::{
-    compute_content_hash, version_archive_path, working_file_path,
-};
-use jaws::secrets::sync::{save_all, save_one, SaveOutcome};
+use jaws::secrets::storage::{compute_content_hash, version_archive_path, working_file_path};
+use jaws::secrets::sync::{SaveOutcome, save_all, save_one};
 use std::fs;
 use uuid::Uuid;
 
@@ -60,7 +58,10 @@ fn drop_file_then_save_creates_secret() {
         .unwrap()
         .expect("download row");
     assert_eq!(latest.version, 1);
-    assert_eq!(latest.file_hash.as_deref(), Some(compute_content_hash("first-value").as_str()));
+    assert_eq!(
+        latest.file_hash.as_deref(),
+        Some(compute_content_hash("first-value").as_str())
+    );
     // jaws provider auto-stamps pushed_at.
     assert!(latest.pushed_at.is_some());
 
@@ -86,7 +87,11 @@ fn edit_then_save_archives_old_keeps_new() {
 
     let outcome = save_one(&repo, &config.secrets_path(), "jaws", "api-key").unwrap();
     match outcome {
-        SaveOutcome::Updated { from_version, to_version, .. } => {
+        SaveOutcome::Updated {
+            from_version,
+            to_version,
+            ..
+        } => {
             assert_eq!(from_version, 1);
             assert_eq!(to_version, 2);
         }
@@ -142,7 +147,11 @@ fn save_all_picks_up_many_files() {
 
     let outcomes = save_all(&repo, &config.secrets_path()).unwrap();
     assert_eq!(outcomes.len(), 3);
-    assert!(outcomes.iter().all(|o| matches!(o, SaveOutcome::Created { .. })));
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| matches!(o, SaveOutcome::Created { .. }))
+    );
 
     fs::remove_dir_all(&root).ok();
 }
@@ -173,7 +182,10 @@ fn remote_provider_save_leaves_pushed_at_null() {
     // Placeholder api_ref until push runs.
     assert!(secret.api_ref.starts_with("pending://"));
     let latest = repo.get_latest_download(secret.id).unwrap().unwrap();
-    assert!(latest.pushed_at.is_none(), "remote-provider save must leave pushed_at NULL");
+    assert!(
+        latest.pushed_at.is_none(),
+        "remote-provider save must leave pushed_at NULL"
+    );
 
     // list_unpushed_downloads surfaces it.
     let unpushed = repo.list_unpushed_downloads(None, None).unwrap();
