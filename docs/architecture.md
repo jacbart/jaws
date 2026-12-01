@@ -17,22 +17,37 @@ JAWS is structured as a Rust library (`src/lib.rs`) with a CLI binary (`src/main
 
 ```rust
 pub trait SecretManager: Send + Sync {
+    fn id(&self) -> &str;
+    fn kind(&self) -> &str;
     async fn get_secret(&self, name: &str) -> Result<String, JawsError>;
-    async fn list_all(&self) -> Result<Vec<String>, JawsError>;
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError>;
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin>;
     async fn create(&self, name: &str, value: &str, description: Option<&str>) -> Result<String, JawsError>;
     async fn update(&self, name: &str, value: &str) -> Result<String, JawsError>;
     async fn delete(&self, name: &str, force: bool) -> Result<(), JawsError>;
     async fn rollback(&self, name: &str, version_id: Option<&str>) -> Result<String, JawsError>;
-    fn supports_rollback(&self) -> bool;
-    fn supports_remote_history(&self) -> bool;
-    fn id(&self) -> &str;
-    fn kind(&self) -> &str;
+
+    // Capability methods — all defaulted. Override these instead of having
+    // callers compare `kind()` against a string literal.
+    fn supports_rollback(&self) -> bool { false }
+    fn supports_remote_history(&self) -> bool { false }
+    fn is_local(&self) -> bool { false }
+    fn needs_remote_refresh(&self) -> bool { true }
 }
 ```
 
-This trait is used as `Box<dyn SecretManager>` (aliased as `Provider`) throughout the codebase. Adding a new provider means implementing this trait and registering it in `detect_providers()`.
+Listings yield [`SecretRef`], which carries the user-facing `display_path`
+and the provider-facing `api_ref` separately. These are the same string for
+most providers; 1Password is the exception.
 
----
+**Adding a provider** means: implement the trait, add a `ProviderKind`
+variant in `src/config/types.rs` (which supplies its accepted aliases, the
+`config init` picker entry and the "valid kinds" error text), and register
+it in `detect_providers`. Express anything provider-specific through a
+capability method — a `kind()` comparison at a call site also has to handle
+remote providers, whose kind is prefixed `remote:`.
+
+This trait is used as `Box<dyn SecretManager>` (aliased as `Provider`) throughout the codebase.
 
 ## Provider Model
 
@@ -41,9 +56,9 @@ Providers are detected at runtime based on the configuration file (`jaws.kdl`):
 | Provider | Kind | Backend |
 |----------|------|---------|
 | AWS Secrets Manager | `aws` | AWS SDK |
-| GCP Secret Manager | `gcp` | google-cloud-secretmanager-v1 |
-| 1Password | `onepassword` | 1Password Rust SDK |
-| Bitwarden | `bw` | bitwarden crate |
+| GCP Secret Manager | `gcp` (aliases: `gcloud`, `google`) | google-cloud-secretmanager-v1 |
+| 1Password | `onepassword` (aliases: `1password`, `op`) | 1Password Rust SDK |
+| Bitwarden | `bitwarden` (aliases: `bw`, `bws`) | bitwarden crate |
 | Local (jaws) | `jaws` | Filesystem + SQLite |
 | Remote | `jaws` (prefixed) | gRPC/mTLS proxy |
 
@@ -77,7 +92,7 @@ Authentication is enforced at the application layer after extracting the client 
 
 JAWS uses SQLite with `rusqlite` (bundled). The schema is versioned and auto-migrates on startup.
 
-**Current schema version:** 5
+**Current schema version:** 6
 
 **Tables:**
 
@@ -86,7 +101,7 @@ JAWS uses SQLite with `rusqlite` (bundled). The schema is versioned and auto-mig
 | `schema_version` | Migration tracking |
 | `providers` | Registered provider metadata |
 | `secrets` | Secret metadata (name, provider_id, description) |
-| `downloads` | Version history (version number, filename, hash, timestamp) |
+| `downloads` | Version history (version number, filename, hash, timestamp, `pushed_at`) |
 | `credentials` | Encrypted provider auth tokens |
 | `operations` | Audit log of all operations |
 | `clients` | Enrolled remote clients (name, fingerprint, cert PEM, revoked flag) |
@@ -114,10 +129,16 @@ Certificate management uses the `rcgen` crate.
 2. Client generates CSR + keypair locally
 3. Client connects with unverified TLS (fingerprint captured)
 4. Client sends token + CSR to `Enroll` RPC
-5. Server signs CSR, returns client cert + CA cert
-6. Client pins the CA cert for all future mTLS connections
+5. Server claims the token (single conditional `UPDATE`, so one token can only
+   ever yield one certificate), signs the CSR, returns client cert + CA cert
+6. Client verifies the returned CA actually signed the certificate whose
+   fingerprint was approved in step 3, then pins it for all future mTLS
+   connections
 
-Certificate revocation is tracked in the SQLite `clients` table, checked on every authenticated request.
+Certificate revocation is tracked in the SQLite `clients` table, checked on
+every authenticated request. Enrolling over a revoked client name is refused:
+because validity is looked up by certificate fingerprint, deleting a revoked
+row would silently restore that client's access.
 
 ---
 

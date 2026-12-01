@@ -1,16 +1,19 @@
 //! Provider detection and initialization from configuration.
 
+use super::jaws::LOCAL_PROVIDER_ID;
 use std::path::Path;
 
 use aws_config::meta::region::RegionProviderChain;
 use aws_config::profile::ProfileFileCredentialsProvider;
+use aws_sdk_secretsmanager::config::Credentials;
 use aws_sdk_secretsmanager::{Client, config::Region};
 
-use crate::config::{Config, ProviderConfig};
+use crate::config::{Config, ProviderConfig, ProviderKind};
 use crate::credentials::retrieve_credential;
 use crate::db::SecretRepository;
 use crate::debug_eprintln;
 use crate::error::JawsError;
+use age::secrecy::{ExposeSecret, SecretString};
 
 use google_cloud_secretmanager_v1::client::SecretManagerService;
 
@@ -22,28 +25,116 @@ use super::{
     OnePasswordSecretManager, Provider,
 };
 
+/// A provider named in the config that could not be initialized.
+#[derive(Debug)]
+pub struct ProviderInitError {
+    /// The `id` from the config node, so the user knows which entry to fix.
+    pub provider_id: String,
+    pub error: JawsError,
+}
+
+/// The outcome of [`detect_providers`]: what came up, and what did not.
+///
+/// Failures are returned rather than printed because the right reaction
+/// depends on the command. A read-only listing can carry on with a warning;
+/// `push` must not silently skip a provider the user configured.
+#[derive(Default)]
+pub struct DetectedProviders {
+    pub providers: Vec<Provider>,
+    pub failures: Vec<ProviderInitError>,
+}
+
+impl DetectedProviders {
+    /// Print each failure to stderr. Returns true if there were any.
+    pub fn report_failures(&self) -> bool {
+        for f in &self.failures {
+            eprintln!(
+                "Failed to initialize provider '{}': {}",
+                f.provider_id, f.error
+            );
+        }
+        !self.failures.is_empty()
+    }
+
+    /// Print failures and turn them into an error.
+    ///
+    /// Use this for anything that writes (`push`, `create`, `delete`): acting
+    /// on a partial provider list risks reporting success for work that was
+    /// never done.
+    pub fn into_providers_strict(self) -> Result<Vec<Provider>, JawsError> {
+        if self.failures.is_empty() {
+            return Ok(self.providers);
+        }
+        self.report_failures();
+        let ids: Vec<&str> = self
+            .failures
+            .iter()
+            .map(|f| f.provider_id.as_str())
+            .collect();
+        Err(JawsError::Other(format!(
+            "{} configured provider(s) failed to initialize: {}. \
+             Fix the configuration, or re-run with --ignore-provider-errors to continue without them.",
+            self.failures.len(),
+            ids.join(", ")
+        )))
+    }
+
+    /// Print failures as warnings and continue with whatever did initialize.
+    pub fn into_providers_lossy(self) -> Vec<Provider> {
+        self.report_failures();
+        self.providers
+    }
+}
+
 /// Detect and initialize all available providers.
 /// The jaws provider is always available and is added first.
 ///
 /// If a `SecretRepository` is provided, stored encrypted credentials will be
 /// used as a fallback when environment variables are not set.
+///
+/// Returns both the providers that initialized and the failures, so the caller
+/// decides whether a missing provider is fatal. See [`DetectedProviders`].
 pub async fn detect_providers(
     config: &Config,
     repo: Option<&SecretRepository>,
-) -> Result<Vec<Provider>, JawsError> {
+) -> Result<DetectedProviders, JawsError> {
     let mut providers: Vec<Provider> = Vec::new();
+    let mut failures: Vec<ProviderInitError> = Vec::new();
     let use_keychain = config.keychain_cache();
     let cache_ttl = config.cache_ttl();
     let secrets_path = config.secrets_path();
 
     // Jaws provider is ALWAYS first and always available
-    let jaws = JawsSecretManager::new(config.secrets_path(), "jaws".to_string());
+    let jaws = JawsSecretManager::new(config.secrets_path(), LOCAL_PROVIDER_ID.to_string());
     providers.push(Box::new(jaws));
 
-    // Process configured remote providers
+    // Process configured remote providers. Failures are collected rather than
+    // printed-and-forgotten: a configured provider that silently disappears
+    // makes `jaws pull` show an incomplete list, which reads as "that secret
+    // does not exist". Auto-discovery (profile = "all", vault = "all") is the
+    // one place a soft skip is right, because absence there is expected.
     for provider_config in &config.providers {
-        match provider_config.kind.as_str() {
-            "aws" => {
+        let kind = match provider_config.kind.parse::<ProviderKind>() {
+            Ok(kind) => kind,
+            Err(e) => {
+                failures.push(ProviderInitError {
+                    provider_id: provider_config.id.clone(),
+                    error: e,
+                });
+                continue;
+            }
+        };
+
+        match kind {
+            ProviderKind::Local => {
+                // Always registered above; naming it explicitly is a no-op
+                // rather than an error.
+                debug_eprintln!(
+                    "  Provider '{}' names the built-in local store; already registered",
+                    provider_config.id
+                );
+            }
+            ProviderKind::Aws => {
                 if provider_config.profile.as_deref() == Some("all") {
                     match Config::discover_aws_profiles() {
                         Ok(profiles) => {
@@ -55,7 +146,7 @@ pub async fn detect_providers(
 
                                 let expanded_config = ProviderConfig {
                                     id: format!("aws-{}", profile_name),
-                                    kind: "aws".to_string(),
+                                    kind: ProviderKind::Aws.canonical().to_string(),
                                     profile: Some(profile_name.clone()),
                                     region,
                                     vault: None,
@@ -74,17 +165,16 @@ pub async fn detect_providers(
                                 )
                                 .await
                                 {
-                                    Ok(aws_provider) => {
-                                        providers.push(Box::new(aws_provider));
-                                    }
+                                    Ok(aws_provider) => providers.push(Box::new(aws_provider)),
+                                    // Discovered, not configured: warn only.
                                     Err(e) => eprintln!(
-                                        "Failed to init AWS profile '{}': {}",
+                                        "Warning: skipping discovered AWS profile '{}': {}",
                                         profile_name, e
                                     ),
                                 }
                             }
                         }
-                        Err(e) => eprintln!("Failed to discover AWS profiles: {}", e),
+                        Err(e) => eprintln!("Warning: failed to discover AWS profiles: {}", e),
                     }
                 } else {
                     match init_aws_provider(
@@ -96,17 +186,15 @@ pub async fn detect_providers(
                     )
                     .await
                     {
-                        Ok(aws_provider) => {
-                            providers.push(Box::new(aws_provider));
-                        }
-                        Err(e) => eprintln!(
-                            "Failed to init AWS provider '{}': {}",
-                            provider_config.id, e
-                        ),
+                        Ok(aws_provider) => providers.push(Box::new(aws_provider)),
+                        Err(error) => failures.push(ProviderInitError {
+                            provider_id: provider_config.id.clone(),
+                            error,
+                        }),
                     }
                 }
             }
-            "onepassword" | "1password" | "op" => {
+            ProviderKind::OnePassword => {
                 if provider_config.vault.as_deref() == Some("all") {
                     match init_onepassword_all_vaults(
                         provider_config,
@@ -122,7 +210,11 @@ pub async fn detect_providers(
                                 providers.push(Box::new(op_provider));
                             }
                         }
-                        Err(_) => {}
+                        // Was `Err(_) => {}`: a completely silent failure.
+                        Err(error) => failures.push(ProviderInitError {
+                            provider_id: provider_config.id.clone(),
+                            error,
+                        }),
                     }
                 } else {
                     match init_onepassword_provider(
@@ -134,14 +226,16 @@ pub async fn detect_providers(
                     )
                     .await
                     {
-                        Ok(op_provider) => {
-                            providers.push(Box::new(op_provider));
-                        }
-                        Err(_) => {}
+                        Ok(op_provider) => providers.push(Box::new(op_provider)),
+                        // Was `Err(_) => {}`: a completely silent failure.
+                        Err(error) => failures.push(ProviderInitError {
+                            provider_id: provider_config.id.clone(),
+                            error,
+                        }),
                     }
                 }
             }
-            "bitwarden" | "bws" | "bw" => {
+            ProviderKind::Bitwarden => {
                 match init_bitwarden_provider(
                     provider_config,
                     repo,
@@ -151,28 +245,20 @@ pub async fn detect_providers(
                 )
                 .await
                 {
-                    Ok(bw_provider) => {
-                        providers.push(Box::new(bw_provider));
-                    }
-                    Err(e) => eprintln!(
-                        "Failed to init Bitwarden provider '{}': {}",
-                        provider_config.id, e
-                    ),
+                    Ok(bw_provider) => providers.push(Box::new(bw_provider)),
+                    Err(error) => failures.push(ProviderInitError {
+                        provider_id: provider_config.id.clone(),
+                        error,
+                    }),
                 }
             }
-            "gcp" | "gcloud" | "google" => match init_gcp_provider(provider_config).await {
-                Ok(gcp_provider) => {
-                    providers.push(Box::new(gcp_provider));
-                }
-                Err(e) => eprintln!(
-                    "Failed to init GCP provider '{}': {}",
-                    provider_config.id, e
-                ),
+            ProviderKind::Gcp => match init_gcp_provider(provider_config).await {
+                Ok(gcp_provider) => providers.push(Box::new(gcp_provider)),
+                Err(error) => failures.push(ProviderInitError {
+                    provider_id: provider_config.id.clone(),
+                    error,
+                }),
             },
-            _ => eprintln!(
-                "Unknown provider kind: '{}'. Valid kinds: aws, onepassword, bitwarden, gcp",
-                provider_config.kind
-            ),
         }
     }
 
@@ -184,14 +270,17 @@ pub async fn detect_providers(
                     providers.push(Box::new(rp));
                 }
             }
-            Err(e) => eprintln!(
-                "Failed to connect to remote server '{}': {}",
-                server_conn.name, e
-            ),
+            Err(error) => failures.push(ProviderInitError {
+                provider_id: server_conn.name.clone(),
+                error,
+            }),
         }
     }
 
-    Ok(providers)
+    Ok(DetectedProviders {
+        providers,
+        failures,
+    })
 }
 
 /// Initialize remote providers from a server connection.
@@ -221,8 +310,28 @@ async fn init_remote_providers(
     client::discover_remote_providers(&server_conn.name, channel).await
 }
 
-/// Try to restore a credential from the database into an environment variable.
-fn try_restore_credential_to_env(
+/// Resolve a provider credential, without routing it through the environment.
+///
+/// Order of preference: the named environment variable (so a token the user
+/// exported by hand still works), then the encrypted credential store.
+///
+/// # Why this does not use `set_var`
+///
+/// This function used to decrypt the credential and then
+/// `unsafe { std::env::set_var(env_var, &value) }` so the provider could read
+/// it back with `env::var`. That was wrong twice over:
+///
+/// * **It leaked.** The process environment is readable via
+///   `/proc/<pid>/environ` by anything running as the same user, and it is
+///   inherited by every child process — `$EDITOR`, the `ff` picker, the `op`
+///   CLI — none of which have any business seeing a provider token.
+/// * **It was unsound.** `std::env::set_var` is `unsafe` in edition 2024
+///   because it races with concurrent `getenv`, including from C library code.
+///   This runs inside `detect_providers`, under the multi-threaded `tokio`
+///   runtime, and provider initialization is concurrent.
+///
+/// Credentials are now handed directly to the provider constructor instead.
+fn resolve_credential(
     repo: Option<&SecretRepository>,
     provider_id: &str,
     credential_key: &str,
@@ -230,15 +339,17 @@ fn try_restore_credential_to_env(
     use_keychain: bool,
     cache_ttl: u64,
     secrets_path: &Path,
-) -> bool {
-    if std::env::var(env_var).is_ok() {
-        return false;
+) -> Option<SecretString> {
+    // An explicitly exported variable wins: that is the documented way to
+    // supply a token without storing one.
+    if let Ok(value) = std::env::var(env_var) {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(SecretString::from(trimmed.to_string()));
+        }
     }
 
-    let repo = match repo {
-        Some(r) => r,
-        None => return false,
-    };
+    let repo = repo?;
 
     match retrieve_credential(
         repo,
@@ -249,23 +360,25 @@ fn try_restore_credential_to_env(
         secrets_path,
     ) {
         Ok(Some(value)) => {
-            unsafe {
-                std::env::set_var(env_var, &value);
-            }
             debug_eprintln!(
-                "  Restored {} from encrypted storage for provider '{}'",
-                env_var,
+                "  Resolved {} from encrypted storage for provider '{}'",
+                credential_key,
                 provider_id
             );
-            true
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(SecretString::from(trimmed.to_string()))
+            }
         }
-        Ok(None) => false,
+        Ok(None) => None,
         Err(e) => {
             eprintln!(
                 "  Failed to decrypt stored {} for '{}': {}",
                 credential_key, provider_id, e
             );
-            false
+            None
         }
     }
 }
@@ -284,7 +397,7 @@ async fn create_op_client(
 
     let force_cli = config.force_cli.unwrap_or(false);
 
-    try_restore_credential_to_env(
+    let token = resolve_credential(
         repo,
         &config.id,
         "token",
@@ -296,8 +409,8 @@ async fn create_op_client(
 
     // Try SDK first unless force_cli is set
     if !force_cli {
-        if std::env::var(token_env).is_ok() {
-            match OnePasswordSdkClient::from_env(token_env).await {
+        if let Some(token) = &token {
+            match OnePasswordSdkClient::from_token(token.expose_secret()).await {
                 Ok(client) => {
                     debug_eprintln!("  Using 1Password SDK backend (service account token)");
                     return Some(Box::new(client));
@@ -373,8 +486,13 @@ async fn init_aws_provider(
     cache_ttl: u64,
     secrets_path: &Path,
 ) -> Result<AwsSecretManager, JawsError> {
-    if config.profile.is_none() {
-        try_restore_credential_to_env(
+    // Stored AWS keys are handed to the SDK as an explicit credentials
+    // provider. Previously they were written into AWS_ACCESS_KEY_ID /
+    // AWS_SECRET_ACCESS_KEY with `unsafe set_var` so that
+    // `aws_config::from_env()` would pick them up -- which published the
+    // secret key to every child process.
+    let stored_keys = if config.profile.is_none() {
+        let access_key_id = resolve_credential(
             repo,
             &config.id,
             "access_key_id",
@@ -383,7 +501,7 @@ async fn init_aws_provider(
             cache_ttl,
             secrets_path,
         );
-        try_restore_credential_to_env(
+        let secret_access_key = resolve_credential(
             repo,
             &config.id,
             "secret_access_key",
@@ -392,7 +510,11 @@ async fn init_aws_provider(
             cache_ttl,
             secrets_path,
         );
-    }
+        // Only useful as a pair.
+        access_key_id.zip(secret_access_key)
+    } else {
+        None
+    };
 
     let region_provider = config
         .region
@@ -411,6 +533,14 @@ async fn init_aws_provider(
         config_loader = config_loader
             .profile_name(profile_name)
             .credentials_provider(credentials_provider);
+    } else if let Some((access_key_id, secret_access_key)) = &stored_keys {
+        config_loader = config_loader.credentials_provider(Credentials::new(
+            access_key_id.expose_secret(),
+            secret_access_key.expose_secret(),
+            None,
+            None,
+            "jaws-stored-credential",
+        ));
     }
 
     let shared_config = config_loader.load().await;
@@ -449,7 +579,7 @@ async fn init_bitwarden_provider(
     let token_env = config.token_env.as_deref().unwrap_or("BWS_ACCESS_TOKEN");
     let organization_id = config.organization.clone();
 
-    try_restore_credential_to_env(
+    let token = resolve_credential(
         repo,
         &config.id,
         "token",
@@ -457,9 +587,25 @@ async fn init_bitwarden_provider(
         use_keychain,
         cache_ttl,
         secrets_path,
-    );
+    )
+    .ok_or_else(|| {
+        JawsError::provider(
+            "bitwarden",
+            format!(
+                "No access token available. Set {} or store one with \
+                 `jaws config provider add --kind bitwarden`.",
+                token_env
+            ),
+        )
+    })?;
 
-    BitwardenSecretManager::new(config.id.clone(), project_id, token_env, organization_id).await
+    BitwardenSecretManager::new(
+        config.id.clone(),
+        project_id,
+        token.expose_secret(),
+        organization_id,
+    )
+    .await
 }
 
 async fn init_gcp_provider(config: &ProviderConfig) -> Result<GcpSecretManager, JawsError> {
@@ -470,19 +616,10 @@ async fn init_gcp_provider(config: &ProviderConfig) -> Result<GcpSecretManager, 
         ))
     })?;
 
-    // Expand ~ in GOOGLE_APPLICATION_CREDENTIALS if present.
-    // The GCP SDK does not handle tilde expansion, so users who set
-    // GOOGLE_APPLICATION_CREDENTIALS="~/path/to/key.json" (with quotes
-    // preventing shell expansion) would get a confusing "could not create
-    // default credentials" error.
-    if let Ok(creds_path) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
-        && (creds_path.starts_with("~/") || creds_path == "~")
-    {
-        let expanded = crate::config::expand_tilde(&creds_path);
-        unsafe {
-            std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS", &expanded);
-        }
-    }
+    // Note: GOOGLE_APPLICATION_CREDENTIALS tilde expansion happens in
+    // `main::apply_env_overrides`, before the async runtime starts. Mutating
+    // the environment from here -- on the multi-threaded runtime -- was
+    // unsound.
 
     // Build the GCP Secret Manager client using Application Default Credentials.
     // This automatically picks up:

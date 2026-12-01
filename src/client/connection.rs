@@ -105,9 +105,12 @@ pub async fn connect_from_pem(
 /// with a permissive certificate verifier that captures the server's
 /// certificate fingerprint, then hand the already-encrypted stream to tonic.
 ///
-/// Returns the gRPC channel and the SHA-256 fingerprint of the server's
-/// end-entity certificate so the caller can verify it out-of-band.
-pub async fn connect_for_enrollment(url: &str) -> Result<(Channel, Option<String>), JawsError> {
+/// Returns the gRPC channel and the identity of the server's end-entity
+/// certificate, so the caller can verify it out-of-band and later confirm that
+/// the CA the server hands back actually signed it.
+pub async fn connect_for_enrollment(
+    url: &str,
+) -> Result<(Channel, Option<ServerIdentity>), JawsError> {
     let url = normalize_url(url);
     let (host, port) = extract_host_port(&url);
     let host_for_tls = host.clone();
@@ -190,14 +193,14 @@ pub async fn connect_for_enrollment(url: &str) -> Result<(Channel, Option<String
 
 // ── Capturing cert verifier (enrollment only) ─────────────────────────
 
-/// A certificate verifier that accepts any server certificate but records
-/// the SHA-256 fingerprint of the end-entity certificate.
+/// A certificate verifier that accepts any server certificate but records the
+/// end-entity certificate (DER) and its SHA-256 fingerprint.
 ///
 /// Used ONLY during the enrollment handshake so the user can verify the
 /// server's identity out-of-band before trusting the returned CA certificate.
 #[derive(Debug)]
 struct CapturingCertVerifier {
-    captured: Arc<std::sync::Mutex<Option<String>>>,
+    captured: Arc<std::sync::Mutex<Option<ServerIdentity>>>,
 }
 
 impl rustls::client::danger::ServerCertVerifier for CapturingCertVerifier {
@@ -211,9 +214,11 @@ impl rustls::client::danger::ServerCertVerifier for CapturingCertVerifier {
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         use sha2::{Digest, Sha256};
         let hash = Sha256::digest(end_entity.as_ref());
-        let fp = hex::encode(hash);
         if let Ok(mut guard) = self.captured.lock() {
-            *guard = Some(fp);
+            *guard = Some(ServerIdentity {
+                fingerprint: hex::encode(hash),
+                cert_der: end_entity.as_ref().to_vec(),
+            });
         }
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
@@ -250,5 +255,64 @@ impl rustls::client::danger::ServerCertVerifier for CapturingCertVerifier {
             rustls::SignatureScheme::ED25519,
             rustls::SignatureScheme::ED448,
         ]
+    }
+}
+
+/// What we learned about the server during the unverified enrollment handshake.
+#[derive(Debug, Clone)]
+pub struct ServerIdentity {
+    /// Hex SHA-256 of the end-entity certificate DER.
+    pub fingerprint: String,
+    /// The end-entity certificate, DER-encoded.
+    pub cert_der: Vec<u8>,
+}
+
+impl ServerIdentity {
+    /// Confirm that `ca_cert_pem` signed the certificate we saw and pinned.
+    ///
+    /// Enrollment pins the server by certificate fingerprint, but the CA the
+    /// server returns is a *separate* value that becomes the trust anchor for
+    /// every later mTLS connection. Without this check the pin does not
+    /// transfer: a server could present a certificate the user approves and
+    /// then hand back an unrelated CA, which would then be trusted for all
+    /// future connections to that name.
+    pub fn verify_signed_by_ca(&self, ca_cert_pem: &str) -> Result<(), JawsError> {
+        let (_, ca_pem) =
+            x509_parser::pem::parse_x509_pem(ca_cert_pem.as_bytes()).map_err(|e| {
+                JawsError::validation(format!(
+                    "Server returned an unparseable CA certificate: {e}"
+                ))
+            })?;
+        let ca_cert = ca_pem.parse_x509().map_err(|e| {
+            JawsError::validation(format!("Server returned an invalid CA certificate: {e}"))
+        })?;
+
+        let (_, server_cert) =
+            x509_parser::parse_x509_certificate(&self.cert_der).map_err(|e| {
+                JawsError::validation(format!("Could not parse the server certificate: {e}"))
+            })?;
+
+        // Cheap structural check first, for a clearer error message.
+        if server_cert.issuer() != ca_cert.subject() {
+            return Err(JawsError::validation(format!(
+                "The CA returned by the server did not issue the certificate you approved.\n\
+                 Approved certificate's issuer: {}\n\
+                 Returned CA's subject:         {}",
+                server_cert.issuer(),
+                ca_cert.subject()
+            )));
+        }
+
+        // The actual cryptographic check.
+        server_cert
+            .verify_signature(Some(ca_cert.public_key()))
+            .map_err(|e| {
+                JawsError::validation(format!(
+                    "The CA returned by the server does not verify the certificate you \
+                     approved (signature check failed: {e}). Refusing to trust it."
+                ))
+            })?;
+
+        Ok(())
     }
 }

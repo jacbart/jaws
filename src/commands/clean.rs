@@ -1,5 +1,6 @@
 //! Clean command handlers - clearing local cache.
 
+use crate::secrets::providers::is_local_provider_id;
 use std::fs;
 use std::io::{self, Write};
 
@@ -20,7 +21,7 @@ pub fn handle_clean(
     let all_secrets = repo.list_all_secrets(None)?;
     let jaws_secrets: Vec<_> = all_secrets
         .iter()
-        .filter(|s| s.provider_id == "jaws")
+        .filter(|s| is_local_provider_id(&s.provider_id))
         .collect();
     let remote_secrets: Vec<_> = all_secrets
         .iter()
@@ -31,7 +32,7 @@ pub fn handle_clean(
     let downloaded = repo.list_all_downloaded_secrets().unwrap_or_default();
     let jaws_downloads: Vec<_> = downloaded
         .iter()
-        .filter(|(s, _)| s.provider_id == "jaws")
+        .filter(|(s, _)| is_local_provider_id(&s.provider_id))
         .collect();
     let remote_downloads: Vec<_> = downloaded
         .iter()

@@ -6,10 +6,11 @@ pub mod providers;
 pub mod storage;
 pub mod sync;
 
-pub use manager::SecretManager;
+pub use manager::{SecretManager, SecretRef, SecretRefResult};
 pub use providers::{
-    BitwardenSecretManager, GcpSecretManager, JawsSecretManager, OnePasswordSecretManager,
-    Provider, SecretRef, detect_providers, select_from_all_providers,
+    BitwardenSecretManager, DetectedProviders, GcpSecretManager, JawsSecretManager,
+    OnePasswordSecretManager, Provider, ProviderInitError, detect_providers,
+    select_from_all_providers,
 };
 #[allow(unused_imports)]
 pub use storage::{

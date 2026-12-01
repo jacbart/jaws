@@ -3,59 +3,25 @@ pub mod client;
 pub mod ffi;
 
 use crate::error::JawsError;
-use crate::secrets::manager::SecretManager;
+use crate::secrets::manager::{SecretManager, SecretRef, SecretRefResult};
 use async_trait::async_trait;
 use client::SharedSdkClient;
 use ffi::{Item, ItemCategory, ItemField, ItemFieldType, OnePasswordSdkClient, VaultOverview};
 use futures::stream::{self, Stream, StreamExt};
-use std::fmt;
 
 pub use cli::OpCliClient;
 pub use client::OpClient;
 
-const REF_SEPARATOR: &str = "|||";
-
-#[derive(Debug, Clone)]
-pub struct SecretRef {
-    pub display_path: String,
-    pub api_ref: String,
-}
-
-impl SecretRef {
-    pub fn new(display_path: impl Into<String>, api_ref: impl Into<String>) -> Self {
-        Self {
-            display_path: display_path.into(),
-            api_ref: api_ref.into(),
-        }
-    }
-
-    pub fn parse(combined: &str) -> Self {
-        if let Some((display, api)) = combined.split_once(REF_SEPARATOR) {
-            Self {
-                display_path: display.to_string(),
-                api_ref: api.to_string(),
-            }
-        } else {
-            let display = combined.strip_prefix("op://").unwrap_or(combined);
-            Self {
-                display_path: display.to_string(),
-                api_ref: if combined.starts_with("op://") {
-                    combined.to_string()
-                } else {
-                    format!("op://{}", combined)
-                },
-            }
-        }
-    }
-
-    pub fn to_combined(&self) -> String {
-        format!("{}{}{}", self.display_path, REF_SEPARATOR, self.api_ref)
-    }
-}
-
-impl fmt::Display for SecretRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.display_path)
+/// Normalize a 1Password reference into the `op://` form the SDK expects.
+///
+/// Accepts either a full `op://vault/item/field` reference or a bare
+/// `vault/item/field` path, so a user can type the readable form that
+/// `jaws pull` displays.
+fn normalize_op_ref(name: &str) -> String {
+    if name.starts_with("op://") {
+        name.to_string()
+    } else {
+        format!("op://{}", name)
     }
 }
 
@@ -112,12 +78,17 @@ impl OnePasswordSecretManager {
         })
     }
 
+    /// Build a provider from a service account token.
+    ///
+    /// Takes the token itself rather than the name of an environment
+    /// variable, so a stored credential never has to transit the process
+    /// environment. See `providers::detect::resolve_credential`.
     pub async fn from_sdk(
         provider_id: String,
         vault: Option<String>,
-        token_env: &str,
+        token: &str,
     ) -> Result<Self, JawsError> {
-        let client = OnePasswordSdkClient::from_env(token_env)
+        let client = OnePasswordSdkClient::from_token(token)
             .await
             .map_err(|e| JawsError::provider("onepassword", e.to_string()))?;
         Self::new(provider_id, vault, Box::new(client)).await
@@ -199,14 +170,14 @@ impl SecretManager for OnePasswordSecretManager {
     }
 
     async fn get_secret(&self, name: &str) -> Result<String, JawsError> {
-        let secret_ref = SecretRef::parse(name);
+        let api_ref = normalize_op_ref(name);
         self.sdk_client
-            .resolve_secret(&secret_ref.api_ref)
+            .resolve_secret(&api_ref)
             .await
             .map_err(|e| JawsError::provider("onepassword", e.to_string()))
     }
 
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError> {
         list_items_for_stream(
             self.sdk_client.clone(),
             self.vault_id.clone(),
@@ -216,10 +187,7 @@ impl SecretManager for OnePasswordSecretManager {
         .map_err(|e| JawsError::Other(e.to_string()))
     }
 
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin> {
         let sdk_client = self.sdk_client.clone();
         let vault_id = self.vault_id.clone();
         let vault_name = self.vault_name.clone();
@@ -229,9 +197,9 @@ impl SecretManager for OnePasswordSecretManager {
                 list_items_for_stream(sdk_client, vault_id, vault_name).await
             }))
             .flat_map(
-                |result: Result<Vec<String>, Box<dyn std::error::Error + Send>>| match result {
+                |result: Result<Vec<SecretRef>, Box<dyn std::error::Error + Send>>| match result {
                     Ok(items) => {
-                        let items_stream: Vec<Result<String, Box<dyn std::error::Error + Send>>> =
+                        let items_stream: Vec<SecretRefResult> =
                             items.into_iter().map(Ok).collect();
                         stream::iter(items_stream)
                     }
@@ -420,7 +388,7 @@ async fn list_items_for_stream(
     sdk_client: SharedSdkClient,
     vault_id: String,
     vault_name: String,
-) -> Result<Vec<String>, Box<dyn std::error::Error + Send>> {
+) -> Result<Vec<SecretRef>, Box<dyn std::error::Error + Send>> {
     let items = sdk_client
         .list_items(&vault_id, &vault_name)
         .await
@@ -429,7 +397,7 @@ async fn list_items_for_stream(
         })?;
 
     // Fetch full item details concurrently (up to 10 at a time)
-    let refs_results: Vec<Result<Vec<String>, Box<dyn std::error::Error + Send>>> =
+    let refs_results: Vec<Result<Vec<SecretRef>, Box<dyn std::error::Error + Send>>> =
         stream::iter(items)
             .map(|item| {
                 let sdk_client = sdk_client.clone();
@@ -466,7 +434,7 @@ async fn build_secret_refs_for_item(
     vault_id: &str,
     vault_name: &str,
     sdk_client: &SharedSdkClient,
-) -> Vec<String> {
+) -> Vec<SecretRef> {
     let mut refs = Vec::new();
 
     for field in &full_item.fields {
@@ -485,7 +453,7 @@ async fn build_secret_refs_for_item(
                 format!("{}/{}/{}", vault_name, full_item.title, field.title),
                 api_ref,
             );
-            refs.push(secret_ref.to_combined());
+            refs.push(secret_ref);
         }
     }
 
@@ -504,7 +472,7 @@ async fn build_secret_refs_for_item(
             format!("{}/{}/notesPlain", vault_name, full_item.title),
             api_ref,
         );
-        refs.push(secret_ref.to_combined());
+        refs.push(secret_ref);
     }
 
     if full_item.category == ItemCategory::Document
@@ -524,7 +492,7 @@ async fn build_secret_refs_for_item(
             format!("{}/{}/{}", vault_name, full_item.title, doc.name),
             api_ref,
         );
-        refs.push(secret_ref.to_combined());
+        refs.push(secret_ref);
     }
 
     refs

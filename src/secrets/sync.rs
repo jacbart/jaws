@@ -10,6 +10,7 @@
 //!   their provider, stamping `pushed_at` on success. Runs [`save_all`] first
 //!   so the DB is always current before the upload step.
 
+use crate::secrets::providers::is_local_provider_id;
 use chrono::Utc;
 use std::path::{Path, PathBuf};
 
@@ -106,7 +107,7 @@ pub fn save_one(
     let working_hash = compute_content_hash(&content);
 
     let existing = repo.find_secret_by_provider_and_name(provider_id, name)?;
-    let is_local_jaws = provider_id == "jaws";
+    let is_local_jaws = is_local_provider_id(provider_id);
     let pushed_stamp = if is_local_jaws {
         Some(Utc::now())
     } else {
@@ -208,7 +209,7 @@ pub async fn push_one(
     secret: &DbSecret,
 ) -> PushOutcome {
     // Local jaws provider has no remote to push to.
-    if provider.kind() == "jaws" {
+    if provider.is_local() {
         return PushOutcome::UpToDate {
             provider_id: secret.provider_id.clone(),
             name: secret.display_name.clone(),

@@ -103,7 +103,9 @@ pub fn generate_ca() -> Result<(String, String), JawsError> {
     params
         .distinguished_name
         .push(DnType::OrganizationName, DnValue::Utf8String("jaws".into()));
-    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    // pathlen:0 -- this CA only ever issues end-entity server and client
+    // certs, never intermediates, so say so rather than leaving it open.
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     params.not_before = OffsetDateTime::now_utc();
     params.not_after = OffsetDateTime::now_utc() + time::Duration::days(CA_VALIDITY_DAYS);
@@ -170,8 +172,15 @@ pub fn sign_csr(
     let csr = CertificateSigningRequestParams::from_pem(csr_pem)
         .map_err(|e| JawsError::encryption(format!("Failed to parse CSR: {}", e)))?;
 
-    // Override the params with our desired certificate properties
+    // Override the params with our desired certificate properties.
+    //
+    // Everything the client could have asked for in the CSR that we care
+    // about is replaced below. In particular the SANs are cleared: rcgen
+    // populates them from the CSR's requested extensions, and without this
+    // the CA would happily sign whatever names the client chose for itself.
     let mut params = csr.params;
+    params.subject_alt_names.clear();
+    params.is_ca = IsCa::ExplicitNoCa;
     params
         .distinguished_name
         .push(DnType::CommonName, DnValue::Utf8String(client_name.into()));

@@ -4,8 +4,8 @@ Just A Working Secretsmanager
 
 A CLI tool and library for managing secrets from multiple providers (AWS Secrets Manager, GCP Secret Manager, 1Password, Bitwarden, and local storage) with local version tracking and secure remote secret sharing.
 
-![Version](https://img.shields.io/badge/version-1.5.2-blue)
-![License](https://img.shields.io/badge/license-MPL--2.0-blue)
+![Version](https://img.shields.io/badge/version-1.5.3-blue)
+![License](https://img.shields.io/badge/license-GPL--3.0-blue)
 
 ## Demo
 
@@ -90,4 +90,4 @@ See [Getting Started](docs/getting-started.md) for the full walkthrough.
 
 ## License
 
-[MPL 2.0](LICENSE)
+[GPL 3.0](LICENSE)

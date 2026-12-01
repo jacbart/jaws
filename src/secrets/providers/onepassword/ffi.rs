@@ -369,28 +369,19 @@ unsafe impl Send for OnePasswordSdkClient {}
 unsafe impl Sync for OnePasswordSdkClient {}
 
 impl OnePasswordSdkClient {
-    /// Create a new SDK client from environment token
-    pub async fn from_env(
-        token_env: &str,
-    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let token = env::var(token_env)
-            .map_err(|_| {
-                format!(
-                    "Environment variable '{}' not set. Please set it to your 1Password Service Account token.",
-                    token_env
-                )
-            })?
-            .trim()
-            .to_string();
-
+    /// Create a new SDK client from a service account token.
+    ///
+    /// Takes the token as an argument rather than reading an environment
+    /// variable, so a credential decrypted from the encrypted store never has
+    /// to be published into the process environment where every child process
+    /// would inherit it.
+    pub async fn from_token(token: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let token = token.trim();
         if token.is_empty() {
-            return Err(format!(
-                "Environment variable '{}' is empty. Please set it to your 1Password Service Account token.",
-                token_env
-            ).into());
+            return Err("1Password service account token is empty.".into());
         }
 
-        Self::new(&token, "jaws", env!("CARGO_PKG_VERSION")).await
+        Self::new(token, "jaws", env!("CARGO_PKG_VERSION")).await
     }
 
     /// Create a new SDK client with explicit token

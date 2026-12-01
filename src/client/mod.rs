@@ -12,7 +12,7 @@ use futures::{Stream, StreamExt};
 use tonic::transport::Channel;
 
 use crate::error::JawsError;
-use crate::secrets::manager::SecretManager;
+use crate::secrets::manager::{SecretManager, SecretRef, SecretRefResult};
 use crate::server::service::proto;
 use proto::jaws_service_client::JawsServiceClient;
 
@@ -82,7 +82,7 @@ impl SecretManager for RemoteProvider {
         Ok(response.into_inner().value)
     }
 
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError> {
         let mut client = self.client.clone();
         let response = client
             .list_secrets(proto::ListSecretsRequest {
@@ -98,22 +98,19 @@ impl SecretManager for RemoteProvider {
             .await
             .map_err(|e| map_grpc_error(e, "list_secrets stream"))?
         {
-            names.push(entry.name);
+            names.push(secret_ref_from_entry(entry));
         }
 
         Ok(names)
     }
 
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin> {
         let mut client = self.client.clone();
         let provider_id = self.remote_provider_id.clone();
 
         // Wrap the async gRPC call in a deferred stream: the connection is
         // established lazily when the stream is first polled.
-        // 1. stream::once  → yields one Result<Vec<String>>
+        // 1. stream::once  → yields one Result<Vec<SecretRef>>
         // 2. flat_map       → expands each Vec into individual items
         let outer = futures::stream::once(Box::pin(async move {
             let response = client
@@ -135,13 +132,13 @@ impl SecretManager for RemoteProvider {
                         Box::new(map_grpc_error(e, "list_secrets stream"))
                     })?
             {
-                names.push(entry.name);
+                names.push(secret_ref_from_entry(entry));
             }
             Ok::<_, Box<dyn std::error::Error + Send>>(names)
         }));
 
         Box::new(outer.flat_map(
-            |result: Result<Vec<String>, Box<dyn std::error::Error + Send>>| match result {
+            |result: Result<Vec<SecretRef>, Box<dyn std::error::Error + Send>>| match result {
                 Ok(items) => futures::stream::iter(items.into_iter().map(Ok).collect::<Vec<_>>()),
                 Err(e) => futures::stream::iter(vec![Err(e)]),
             },
@@ -435,5 +432,21 @@ mod tests {
         assert!(paths.dir.starts_with(base), "escaped base: {:?}", paths.dir);
         assert_eq!(paths.dir, base.join("clients").join("myserver"));
         assert!(paths.client_key.starts_with(&paths.dir));
+    }
+}
+
+/// Convert a wire `SecretEntry` into a [`SecretRef`].
+///
+/// `api_ref` was added to the proto after the initial release, so a server
+/// older than 1.6 leaves it empty; in that case the display name is the only
+/// thing available and doubles as the API reference. This is also why the
+/// client must not infer the split from `kind()`: a remote 1Password provider
+/// reports `remote:onepassword`, so the old `kind() == "onepassword"` checks
+/// never fired and the delimited blob was stored as both halves.
+fn secret_ref_from_entry(entry: proto::SecretEntry) -> SecretRef {
+    if entry.api_ref.is_empty() {
+        SecretRef::plain(entry.name)
+    } else {
+        SecretRef::new(entry.name, entry.api_ref)
     }
 }

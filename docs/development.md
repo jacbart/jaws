@@ -27,6 +27,7 @@ This provides:
 - `lldb` (debugger)
 - `cargo-zigbuild` (cross-compilation)
 - `cargo-deny` (dependency license and advisory checks)
+- `cargo-audit` (RUSTSEC advisory scan)
 - `protobuf` (gRPC code generation)
 - `vhs`, `ttyd`, `ffmpeg` (demo recording)
 
@@ -62,12 +63,26 @@ bacon
 cargo test
 ```
 
-The test suite covers:
-- Provider trait implementations
-- Database migrations and queries
-- Configuration parsing (KDL)
-- Archive encryption/decryption
-- PKI certificate generation
+What the suite actually covers today:
+
+- Config KDL serialization round-trip, including the escaping that stops a
+  remote server injecting config nodes (`src/config/loader.rs`)
+- `ProviderKind` alias parsing (`src/config/types.rs`)
+- File and directory permission helpers (`src/utils/permissions.rs`)
+- Secret path handling and the save/push workflows (`src/secrets/storage.rs`,
+  `tests/test_save_workflow.rs`, `tests/test_push_workflow.rs`)
+- Display-path vs API-reference separation, including the remote-provider case
+  (`tests/test_secret_ref.rs`)
+- Enrollment token single-use under concurrency, and the revocation property
+  (`tests/test_enrollment.rs`)
+- Archive passphrase encryption round-trip (`src/archive.rs`)
+- Template injection fallback logic (`tests/test_pull_inject.rs`)
+- `server_name` validation (`src/client/mod.rs`)
+
+Still untested, in rough order of risk: the 1Password FFI layer
+(`src/secrets/providers/onepassword/ffi.rs`, ~970 lines and 33 `unsafe`
+blocks), the gRPC service and mTLS handshake, the AWS/GCP/Bitwarden providers,
+and most of `src/commands/`.
 
 ---
 
@@ -85,7 +100,28 @@ Run comprehensive dependency policy checks (licenses, advisories, bans):
 cargo deny check
 ```
 
-The `deny.toml` configuration allows approved licenses and documents unfixable upstream advisories (e.g., the `rsa` Marvin Attack advisory affecting `age` and `bitwarden-crypto`). Run both commands before releases.
+`deny.toml` holds the license allowlist and the advisory ignore list, each entry
+with the reason it cannot be fixed from this repository. `.cargo/audit.toml`
+mirrors that ignore list, because `cargo audit` does not read `deny.toml` and
+the two tools otherwise disagree. **Keep them in sync** -- if you add an ignore
+to one, add it to the other.
+
+Both run as part of `scripts/release.sh`.
+
+### Known unfixable advisories
+
+The Bitwarden SDK constrains two of them:
+
+- `bitwarden-state` requires `rusqlite ">=0.37.0, <0.40"`, which caps
+  `libsqlite3-sys` below the `0.39` that bundles the SQLite release patching
+  CVE-2026-119375 (RUSTSEC-2026-0459). `rusqlite` is already pinned to the
+  highest version that cap allows.
+- `curve25519-dalek` needs `>= 5.1.0` to clear RUSTSEC-2026-0620; the Bitwarden
+  crates pull `4.1.3` and `5.0.0-rc.1`.
+
+Dropping the Bitwarden provider would resolve both, along with the GPL-3.0
+licence constraint. The rest are unmaintained-crate warnings with no
+vulnerability attached.
 
 ---
 
@@ -146,10 +182,16 @@ dist/
 2. Update `CHANGELOG.md`
 3. Run `./scripts/generate-docs.sh` to refresh command reference
 4. Run `./scripts/release.sh <VERSION>`:
-   - Verifies Nix native build
+   - Bumps `Cargo.toml` and the README version badge
+   - Gates on `cargo fmt --check`, `clippy`, `test`, `deny check` and `audit`
+   - Verifies the Nix native build
    - Cross-compiles for all targets
-   - Generates changelog with `git-cliff`
+   - Warns if `CHANGELOG.md` has no section for the new version
    - Commits and tags
+
+`CHANGELOG.md` is hand-written in Keep a Changelog format and is **not**
+generated. An earlier version of the script ran `git cliff > CHANGELOG.md`,
+which would have replaced the curated entries with raw commit subjects.
 
 ---
 

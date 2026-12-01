@@ -20,6 +20,7 @@ pkgs.mkShell {
     })
     bacon
     cargo-deny
+    cargo-audit # docs/development.md and docs/security.md both tell you to run this
     lldb
     pkg-config
     openssl

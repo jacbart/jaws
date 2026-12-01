@@ -116,23 +116,52 @@ echo "Preparing release $VERSION..."
 sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml
 rm Cargo.toml.bak
 
-# 2. Update Cargo.lock (requires cargo)
+# 1b. Keep the README version badge in sync with Cargo.toml. These drifted
+# before this was automated (badge said 1.5.2 while Cargo.toml said 1.5.3).
+sed -i.bak -E "s/(version-)[0-9]+\.[0-9]+\.[0-9]+(-blue)/\1$VERSION\2/" README.md
+rm README.md.bak
+
+# 2. Update Cargo.lock
 echo "Updating Cargo.lock..."
-cargo check >/dev/null 2>&1 || true
+# Not `|| true`: this previously swallowed every error with
+# `>/dev/null 2>&1 || true`, so a release could be cut from a tree that does
+# not even compile.
+cargo check --all-targets
+
+# 2b. Quality gates. docs/development.md told the reader to run these before a
+# release; the script never did.
+echo "Checking formatting..."
+cargo fmt --all --check
+
+echo "Running clippy..."
+cargo clippy --all-targets
+
+echo "Running tests..."
+cargo test
+
+echo "Checking dependency licenses and advisories..."
+cargo deny check
+
+if command -v cargo-audit &>/dev/null; then
+	echo "Scanning for advisories..."
+	cargo audit
+else
+	echo "cargo-audit not found; skipping (it is in the nix dev shell)."
+fi
 
 # 3. Verify Build with Nix (native build)
 echo "Verifying native build with Nix..."
 # We need to make sure the flake uses the source with the updated Cargo.toml
 # Nix flakes usually grab the current git HEAD, but since we haven't committed yet,
 # we might need to rely on 'path:.' behavior or add the file to git intent.
-git add Cargo.toml Cargo.lock
+git add Cargo.toml Cargo.lock README.md
 
 if nix build .#default --no-link; then
 	echo "Native Nix build successful."
 else
 	echo "Native Nix build failed. Aborting release."
-	git reset HEAD Cargo.toml Cargo.lock
-	git checkout Cargo.toml Cargo.lock
+	git reset HEAD Cargo.toml Cargo.lock README.md
+	git checkout Cargo.toml Cargo.lock README.md
 	exit 1
 fi
 
@@ -141,14 +170,26 @@ echo ""
 echo "Building cross-compiled release binaries..."
 build_cross_targets
 
-# 5. Generate Changelog (optional)
-if command -v git-cliff &>/dev/null; then
-	echo "Generating changelog..."
-	git cliff --tag "$TAG" >CHANGELOG.md
-	git add CHANGELOG.md
-else
-	echo "git-cliff not found, skipping changelog."
+# 5. Changelog
+# CHANGELOG.md is hand-written in Keep a Changelog format, so git-cliff is NOT
+# run over it -- `git cliff > CHANGELOG.md` would replace the curated entries
+# with raw commit subjects. Update it by hand before releasing.
+if ! grep -q "## \[${VERSION}\]" CHANGELOG.md; then
+	echo ""
+	echo "WARNING: CHANGELOG.md has no '## [$VERSION]' section."
+	echo "         Move the [Unreleased] entries under a $VERSION heading first."
+	read -r -p "Continue anyway? [y/N] " reply
+	case "$reply" in
+	y | Y | yes | YES) ;;
+	*)
+		echo "Aborting release."
+		git reset HEAD Cargo.toml Cargo.lock README.md
+		git checkout Cargo.toml Cargo.lock README.md
+		exit 1
+		;;
+	esac
 fi
+git add CHANGELOG.md
 
 # 6. Commit and Tag
 echo "Committing and tagging..."

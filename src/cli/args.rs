@@ -27,4 +27,12 @@ pub struct ConfigArgs {
     /// Enable verbose diagnostic output
     #[arg(short = 'd', long = "debug", global = true)]
     pub debug: bool,
+
+    /// Continue when a configured provider fails to initialize.
+    ///
+    /// By default a provider named in jaws.kdl that cannot be reached is a
+    /// hard error, because carrying on would show an incomplete secret list
+    /// that is indistinguishable from "the secret does not exist".
+    #[arg(long = "ignore-provider-errors", global = true)]
+    pub ignore_provider_errors: bool,
 }

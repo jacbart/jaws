@@ -186,7 +186,12 @@ impl JawsService for JawsServiceImpl {
             .await
             .map_err(|e| Status::internal(format!("Failed to list secrets: {}", e)))?;
 
-        let stream = tokio_stream::iter(secrets.into_iter().map(|name| Ok(SecretEntry { name })));
+        let stream = tokio_stream::iter(secrets.into_iter().map(|r| {
+            Ok(SecretEntry {
+                name: r.display_path,
+                api_ref: r.api_ref,
+            })
+        }));
 
         Ok(Response::new(Box::pin(stream)))
     }

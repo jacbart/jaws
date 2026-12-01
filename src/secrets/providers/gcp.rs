@@ -1,5 +1,5 @@
 use crate::error::JawsError;
-use crate::secrets::manager::SecretManager;
+use crate::secrets::manager::{SecretManager, SecretRef, SecretRefResult};
 use async_trait::async_trait;
 use futures::stream::{self, Stream};
 use google_cloud_gax::paginator::ItemPaginator as _;
@@ -88,7 +88,7 @@ impl SecretManager for GcpSecretManager {
             .map_err(|_| JawsError::provider("gcp", "Secret payload is not valid UTF-8"))
     }
 
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError> {
         let parent = self.parent();
         let mut items = self.client.list_secrets().set_parent(&parent).by_item();
 
@@ -97,17 +97,14 @@ impl SecretManager for GcpSecretManager {
             let secret = item.map_err(JawsError::gcp)?;
             let name = &secret.name;
             if !name.is_empty() {
-                secrets.push(Self::extract_short_name(name).to_string());
+                secrets.push(SecretRef::plain(Self::extract_short_name(name)));
             }
         }
 
         Ok(secrets)
     }
 
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin> {
         let parent = self.parent();
         let client = self.client.clone();
 
@@ -121,7 +118,7 @@ impl SecretManager for GcpSecretManager {
                 // Drain buffer first
                 if !buffer.is_empty() {
                     let name = buffer.remove(0);
-                    return Some((Ok(name), (state, buffer)));
+                    return Some((Ok(SecretRef::plain(name)), (state, buffer)));
                 }
 
                 // If we already fetched everything, we're done
@@ -152,7 +149,7 @@ impl SecretManager for GcpSecretManager {
                 }
 
                 let first = names.remove(0);
-                Some((Ok(first), (None, names)))
+                Some((Ok(SecretRef::plain(first)), (None, names)))
             },
         );
 

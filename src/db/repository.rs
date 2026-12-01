@@ -988,53 +988,47 @@ impl SecretRepository {
         Ok(())
     }
 
-    /// Mark an enrollment token as used.
-    pub fn mark_enrollment_token_used(
-        &self,
-        token: &str,
-        client_id: &str,
-    ) -> Result<(), JawsError> {
+    /// Atomically claim an enrollment token for a client.
+    ///
+    /// Returns `Ok(true)` only if the token existed, was unused, and had not
+    /// expired -- and in that case it is marked used by the same statement.
+    /// A single conditional UPDATE is what makes this safe: validating and
+    /// then marking in two steps let two concurrent `Enroll` RPCs both pass
+    /// validation with the same token and each receive a signed certificate.
+    pub fn claim_enrollment_token(&self, token: &str, client_id: &str) -> Result<bool, JawsError> {
         let conn = self.conn.lock().map_err(lock_err)?;
-        conn.execute(
-            "UPDATE enrollment_tokens SET used = 1, used_by_client_id = ? WHERE token = ?",
-            params![client_id, token],
+        let now = Utc::now().to_rfc3339();
+        let rows = conn.execute(
+            r#"
+            UPDATE enrollment_tokens
+               SET used = 1, used_by_client_id = ?1
+             WHERE token = ?2
+               AND used = 0
+               AND expires_at > ?3
+            "#,
+            params![client_id, token, now],
         )?;
-        Ok(())
+        Ok(rows > 0)
     }
 
-    /// Validate an enrollment token from the database.
-    /// Returns Ok(true) if the token exists, is unused, and has not expired.
-    pub fn validate_enrollment_token(&self, token: &str) -> Result<bool, JawsError> {
+    /// Look up a client by name, returning its revoked flag if present.
+    pub fn get_client_revoked_by_name(&self, name: &str) -> Result<Option<bool>, JawsError> {
         let conn = self.conn.lock().map_err(lock_err)?;
-        let result: Option<(bool, String)> = conn
+        let revoked: Option<bool> = conn
             .query_row(
-                "SELECT used, expires_at FROM enrollment_tokens WHERE token = ?",
-                [token],
-                |row| {
-                    let used: bool = row.get(0)?;
-                    let expires_at: String = row.get(1)?;
-                    Ok((used, expires_at))
-                },
+                "SELECT revoked FROM clients WHERE name = ?",
+                [name],
+                |row| row.get(0),
             )
             .optional()?;
-
-        match result {
-            None => Ok(false),
-            Some((true, _)) => Ok(false), // already used
-            Some((false, expires_at)) => {
-                // Check expiry
-                if let Ok(exp) = DateTime::parse_from_rfc3339(&expires_at) {
-                    Ok(Utc::now() < exp)
-                } else {
-                    // Can't parse expiry — reject
-                    Ok(false)
-                }
-            }
-        }
+        Ok(revoked)
     }
 
-    /// Delete a client by name. Used to clear revoked clients before re-enrollment.
-    /// Returns the number of rows deleted.
+    /// Delete a client by name. Returns the number of rows deleted.
+    ///
+    /// Callers must check `get_client_revoked_by_name` first: deleting a row
+    /// whose `revoked` flag is set silently un-revokes that client, because
+    /// validity is looked up by certificate fingerprint against this table.
     pub fn delete_client_by_name(&self, name: &str) -> Result<usize, JawsError> {
         let conn = self.conn.lock().map_err(lock_err)?;
         let rows = conn.execute("DELETE FROM clients WHERE name = ?", [name])?;

@@ -13,7 +13,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `jaws save [name]` — local-only reconciliation. Scans the working dir (or a single secret), creates new download rows for new/changed files, leaves remote providers' rows as `pushed_at = NULL` for later upload.
 - `jaws status` — git-like view of working dir vs DB: new / modified / unpushed / orphan.
 
+### Dependencies
+
+- **Cleared 13 accumulated security advisories** by updating transitive
+  dependencies that were reachable within the declared semver ranges. The ones
+  that mattered most were in the TLS path that `jaws serve` and `jaws connect`
+  depend on: `rustls` 0.23.41 → 0.23.46 and `rustls-webpki` 0.103.13 → 0.103.17
+  (certificate verification accepting distrusted intermediates, TLS 1.3
+  handshake messages accepted across encryption-level boundaries, `Debug` impls
+  exposing session secrets), plus `h2` 0.4.15 → 0.4.21 (unbounded empty DATA
+  frames, which the gRPC server is exposed to) and eight `quinn-proto` /
+  `quinn-udp` advisories. Also updated `tokio`, `url`, `rustix`,
+  `crypto-bigint`, `crossbeam-epoch`, `pulldown-cmark`, `webpki-root-certs`,
+  `spin` and `num-bigint`.
+- `rusqlite` 0.37 → 0.39, the highest the Bitwarden SDK's
+  `rusqlite ">=0.37.0, <0.40"` constraint permits. That cap is what prevents
+  picking up `libsqlite3-sys` 0.39 and with it the SQLite release patching
+  CVE-2026-119375; the advisory is documented as blocked rather than silently
+  ignored.
+- `ff` is pinned to an exact git revision instead of tracking `main`. It renders
+  the secret picker, so a `cargo update` silently moving it to whatever is on
+  the branch is not an acceptable property for a secrets tool.
+- Added `zeroize` and `tempfile` as direct dependencies, and enabled
+  `x509-parser`'s `verify` feature for the enrollment CA check.
+- `deny.toml` gained `[bans]` and `[sources]` sections — `docs/development.md`
+  had advertised ban checking that did not exist — and every advisory ignore now
+  carries the reason it cannot be fixed here.
+- Added `.cargo/audit.toml` mirroring the `deny.toml` ignore list, so
+  `cargo audit` and `cargo deny check` agree. They previously disagreed, which
+  trains you to ignore the output of both.
+- `cargo-audit` is now in the nix dev shell; `docs/development.md` and
+  `docs/security.md` both told you to run it without providing it.
+
+### Security
+
+- **Config injection from a remote server (potential code execution).**
+  `Config::to_kdl` interpolated every value with no escaping, and `jaws connect`
+  falls back to the server-supplied `server_name` when `--name` is omitted. A
+  name containing a quote and a newline could inject arbitrary KDL into the
+  user's config; an injected `defaults editor="..."` reaches `Command::new`, and
+  an injected `secrets_path=` silently redirects where plaintext secrets are
+  written. All string output is now escaped.
+- **Arbitrary file write / directory removal from a remote server.**
+  `server_name` also became a filesystem path unchecked, and `Path::join`
+  discards its base when given an absolute component — so a name like
+  `/home/you/.ssh` made that directory the client-certificate directory, which
+  `ClientPaths::save` writes into and `jaws disconnect` removes recursively.
+  Server names are now validated at the trust boundary.
+- **Untrusted-search-path `dlopen`.** The 1Password FFI loader passed relative
+  `target/release/...` paths to `dlopen`, which resolves against the current
+  working directory and runs the library's initializers on load. Only absolute
+  or loader-resolved paths are accepted now.
+- **Enrollment tokens were replayable.** Validation and marking-used were
+  separate steps with the lock released in between, so concurrent `Enroll` calls
+  with one token each received a certificate. A token is now claimed by a single
+  conditional `UPDATE`.
+- **Revocation bypass.** Enrollment unconditionally deleted any client row with
+  the same name; since validity is checked by certificate fingerprint, that
+  silently un-revoked the client. Enrolling over a revoked name is now refused.
+- **Pinned fingerprint did not transfer to the trust anchor.** `jaws connect`
+  saved the CA the server returned without checking it had signed the
+  certificate the user approved. The chain is now verified before the CA is
+  written.
+- **Credentials no longer transit the process environment.** Decrypted provider
+  tokens were written to environment variables with `unsafe set_var` for the
+  provider to read back, exposing them via `/proc/<pid>/environ` and to every
+  child process (`$EDITOR`, the `ff` picker, the `op` CLI). They are passed
+  directly to provider constructors now. This also removes an unsoundness:
+  `set_var` races with concurrent `getenv`, and it was being called on the
+  multi-threaded runtime. All remaining environment mutation happens in `main`
+  before the runtime is built.
+- **Permissions are set at creation, not after.** Secrets, private keys and
+  enrollment tokens were written with `fs::write` (0644 under the usual umask)
+  and chmod-ed afterwards, leaving a window in which they were world-readable —
+  including a CA key valid for ten years. Also: no directory was ever
+  restricted (all now 0700, which is what protects SQLite's `-journal`
+  sidecar); `pull --inject` wrote the rendered template with every resolved
+  secret in cleartext at the umask default; the `$EDITOR` scratch file is now
+  created via `tempfile` (`O_EXCL`, mode at creation, CSPRNG name) instead of
+  `File::create` with a name derived from a `RandomState` hasher; imported
+  `.barrel` entries no longer keep the archive's recorded mode; and the database
+  chmod no longer discards its error.
+- Client certificates are explicitly marked non-CA, CSR-supplied SANs are
+  cleared before signing, and the CA is now `pathlen:0`.
+- Decrypted credentials cached in memory are wrapped in `Zeroizing` so they are
+  scrubbed on drop; `jaws serve` drops the cache once providers are initialized.
+
+### Fixed
+
+- **Remote 1Password providers stored malformed references.** `list_secrets_stream`
+  yielded a single `String` holding `"display|||api_ref"`, which three separate
+  call sites split apart only when `provider.kind() == "onepassword"`. A provider
+  reached via `jaws connect` reports `remote:onepassword`, so none of those
+  checks fired and the delimited blob was written to the database as both the
+  display name and the API reference. Listings now yield a `SecretRef` struct, so
+  there is nothing to split and no kind check involved.
+- **`jaws create` panicked on debug builds.** The derived short `-d` for
+  `--description` collided with the global `-d, --debug`. `--description` is
+  long-only now. (Release builds compile out the assertion, so `-d` was merely
+  ambiguous there.)
+- **`jaws config set max_versions` was silently discarded.** Neither
+  `max_versions` nor `force_cli` was written by `to_kdl`, so any later config
+  save dropped them. A round-trip test now covers every field.
+- **A configured provider that failed to initialize vanished silently.**
+  1Password initialization errors were discarded outright (`Err(_) => {}`) and
+  other providers only warned, leaving an incomplete secret list that reads as
+  "that secret does not exist". Failures are now reported and fatal by default;
+  pass `--ignore-provider-errors` to continue without them.
+- `jaws connect` flushed stdout for a prompt written to stderr, so the prompt
+  could appear after the input it was asking for.
+- Documented `force_cli true` does not parse — knuffel maps field names to
+  kebab-case child nodes, so the correct spelling is `force-cli true`. A test
+  now parses the snippets printed in `docs/configuration.md`.
+
 ### Changed
+
+- **Provider "kind" is a type, not a string.** `ProviderKind` in
+  `src/config/types.rs` is the single source of truth for accepted spellings,
+  the `config init` picker and the "valid kinds" error text. Four
+  hand-maintained alias tables had already drifted apart: two listed Bitwarden's
+  aliases in a different order, one had no GCP entry, and the error message
+  disagreed with what `ProviderConfig::new_*` actually wrote.
+- `SecretManager` gained `is_local()` and `needs_remote_refresh()` capability
+  methods, replacing roughly fifteen scattered comparisons against the literal
+  `"jaws"`. The id-based ones were the more dangerous set, since a remote
+  provider's id is prefixed with its server name.
+- `detect_providers` returns `DetectedProviders { providers, failures }` instead
+  of a bare `Vec`, so each caller decides whether a missing provider is fatal.
+- CLI errors print their message rather than Rust's `Debug` representation
+  (`Error: Other("...")`).
+- `scripts/release.sh` now gates on `cargo fmt --check`, `clippy`, `test`,
+  `deny check` and `audit`; keeps the README version badge in sync; and no
+  longer runs `git cliff` over the hand-written `CHANGELOG.md`. Its `cargo
+  check` no longer swallows failures with `>/dev/null 2>&1 || true`.
+- `docs/development.md` listed test coverage that did not exist (PKI, config
+  parsing, database migrations). It now describes what is actually covered, and
+  what is not.
+- Test count: 19 → 46, including the first tests to touch `src/server/` at all.
+- **Licence: MPL-2.0 → GPL-3.0-only.** `jaws` statically links the `bitwarden`
+  crate tree, which is GPL-3.0-only (as the project's own `deny.toml` already
+  documented). A distributed binary that links GPL-3.0 code is a combined work
+  under GPL-3.0, so the MPL-2.0 label on the released binaries was incorrect.
+  The licence declaration is kept in sync in six places: `LICENSE`,
+  `Cargo.toml`, two spots in `README.md`, `default.nix` and
+  `nix/cross-build.nix`.
 
 - **On-disk layout.** Secrets are no longer stored as flat `{name}_{hash}_{version}` files at the root of `secrets_path`. New layout:
   - `secrets/{provider_id}/{name}` — user-editable working copy (current value)

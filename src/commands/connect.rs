@@ -27,20 +27,23 @@ pub async fn handle_connect(
     let (csr_pem, client_key_pem) = pki::generate_csr(&client_name)?;
 
     // Connect to the server for enrollment (no mTLS yet).
-    // We capture the server's certificate fingerprint so the user can
-    // verify it out-of-band before trusting the returned CA certificate.
-    let (channel, server_fingerprint) =
-        crate::client::connection::connect_for_enrollment(url).await?;
+    // We capture the server's certificate so the user can verify its
+    // fingerprint out-of-band, and so we can later confirm that the CA the
+    // server returns actually signed it.
+    let (channel, server_identity) = crate::client::connection::connect_for_enrollment(url).await?;
 
     // Verify or prompt for server fingerprint
-    if let Some(ref fp) = server_fingerprint {
-        eprintln!("Server certificate fingerprint: SHA256:{}", fp);
+    if let Some(ref identity) = server_identity {
+        eprintln!(
+            "Server certificate fingerprint: SHA256:{}",
+            identity.fingerprint
+        );
 
         if let Some(expected) = fingerprint {
-            if expected != *fp {
+            if expected != identity.fingerprint {
                 return Err(format!(
                     "Server fingerprint mismatch!\nExpected: SHA256:{}\nReceived: SHA256:{}",
-                    expected, fp
+                    expected, identity.fingerprint
                 )
                 .into());
             }
@@ -110,6 +113,21 @@ pub async fn handle_connect(
         .unwrap_or_else(|| std::path::PathBuf::from("."));
 
     let client_paths = ClientPaths::new(&jaws_config_dir, &server_name)?;
+
+    // Make the pin transfer to the trust anchor. The fingerprint check above
+    // approved one specific server certificate; this confirms the CA we are
+    // about to trust for every future connection is the one that signed it.
+    match server_identity {
+        Some(identity) => identity.verify_signed_by_ca(&resp.ca_cert_pem)?,
+        None => {
+            return Err(
+                "Cannot verify the returned CA: the server's certificate was \
+                 never captured during the handshake. Refusing to enroll."
+                    .into(),
+            );
+        }
+    }
+    eprintln!("  Returned CA verified against the approved certificate.");
 
     // Save the CA cert, signed client cert, and our private key
     client_paths.save(&resp.ca_cert_pem, &resp.client_cert_pem, &client_key_pem)?;

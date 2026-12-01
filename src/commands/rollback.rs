@@ -1,5 +1,6 @@
 //! Rollback command handlers - restoring secrets to previous versions (local or remote).
 
+use crate::secrets::providers::is_local_provider_id;
 use std::process::Command;
 
 use chrono::Utc;
@@ -240,7 +241,7 @@ async fn handle_local_rollback(
 
     // Local jaws has no remote; remote providers leave pushed_at=NULL so push
     // picks them up.
-    let pushed_at = if secret.provider_id == "jaws" {
+    let pushed_at = if is_local_provider_id(&secret.provider_id) {
         Some(Utc::now())
     } else {
         None
@@ -306,7 +307,7 @@ async fn handle_remote_rollback(
             .find(|p| p.id() == provider_id)
             .ok_or_else(|| format!("Provider {} not found", provider_id))?;
 
-        if provider_id == "jaws" {
+        if is_local_provider_id(&provider_id) {
             println!(
                 "Note: 'jaws' is a local-only provider. Use 'jaws rollback' without --remote for local rollback."
             );

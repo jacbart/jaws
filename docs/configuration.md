@@ -138,7 +138,7 @@ provider "op-dev" kind="onepassword" {
 // Force CLI backend even when SDK token is available
 provider "op-biometric" kind="onepassword" {
     vault "abc123"
-    force_cli true
+    force-cli true
 }
 ```
 

@@ -15,10 +15,10 @@ mod select;
 
 pub use aws::AwsSecretManager;
 pub use bitwarden::BitwardenSecretManager;
-pub use detect::detect_providers;
+pub use detect::{DetectedProviders, ProviderInitError, detect_providers};
 pub use gcp::GcpSecretManager;
-pub use jaws::JawsSecretManager;
-pub use onepassword::{OnePasswordSecretManager, SecretRef};
+pub use jaws::{JawsSecretManager, LOCAL_PROVIDER_ID, is_local_provider_id};
+pub use onepassword::OnePasswordSecretManager;
 pub use select::select_from_all_providers;
 
 use crate::secrets::manager::SecretManager;

@@ -15,29 +15,77 @@ use jaws::config::Config;
 use jaws::db::{SecretRepository, init_db};
 use jaws::secrets::detect_providers;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// Entry point.
+///
+/// Deliberately *not* `#[tokio::main]`. Two things must happen strictly
+/// single-threaded, before any async runtime exists:
+///
+/// 1. **Environment mutation.** `std::env::set_var` is `unsafe` in edition
+///    2024 because it races with concurrent `getenv`, including from C library
+///    code inside the cloud SDKs. Doing it here, before a single worker thread
+///    has been spawned, is the only way to do it soundly.
+/// 2. **Error reporting.** Returning `Result` from `main` makes Rust print the
+///    error with `Debug`, so a `JawsError` showed up as `Error: Other("...")`
+///    instead of its message.
+fn main() {
+    let cli = Cli::parse();
+
+    // SAFETY: single-threaded. No runtime has been built and no thread has
+    // been spawned, so nothing can be reading the environment concurrently.
+    unsafe {
+        apply_env_overrides(&cli);
+    }
+
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Error: failed to start async runtime: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(e) = runtime.block_on(run(cli)) {
+        eprintln!("Error: {}", e);
+        std::process::exit(1);
+    }
+}
+
+/// Apply every process-environment override jaws needs, in one place.
+///
+/// # Safety
+///
+/// Must be called before any other thread exists.
+unsafe fn apply_env_overrides(cli: &Cli) {
+    unsafe {
+        if cli.config.debug {
+            std::env::set_var("JAWS_DEBUG", "1");
+        }
+
+        // Propagate a custom config path to child processes (e.g. the ff preview).
+        if let Some(ref config_path) = cli.config.config_path {
+            std::env::set_var("JAWS_CONFIG_PATH", config_path);
+        }
+
+        // The GCP SDK does not expand `~`, so a user who sets
+        // GOOGLE_APPLICATION_CREDENTIALS="~/key.json" (quotes preventing shell
+        // expansion) would otherwise get a confusing "could not create default
+        // credentials" error. Normalizing it here keeps the fix out of the
+        // provider, which runs on the multi-threaded runtime.
+        if let Ok(creds_path) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
+            && (creds_path.starts_with("~/") || creds_path == "~")
+        {
+            let expanded = jaws::config::expand_tilde_pub(&creds_path);
+            std::env::set_var("GOOGLE_APPLICATION_CREDENTIALS", &expanded);
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize default crypto provider for rustls (required by bitwarden sdk)
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let cli = Cli::parse();
-
-    // Set debug environment variable if --debug flag is present
-    if cli.config.debug {
-        unsafe {
-            std::env::set_var("JAWS_DEBUG", "1");
-        }
-    }
-
     // Load config from file (use CLI-specified path if provided)
     let config = Config::load_from(cli.config.config_path.as_deref())?;
-
-    // Propagate custom config path to child processes (e.g., ff preview)
-    if let Some(ref config_path) = cli.config.config_path {
-        unsafe {
-            std::env::set_var("JAWS_CONFIG_PATH", config_path);
-        }
-    }
 
     // Handle Version command separately as it doesn't require providers or database
     if let Some(Commands::Version) = &cli.command {
@@ -270,7 +318,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Detect and initialize all available providers (jaws is always available)
     // Pass the repository so stored credentials can be used as fallback
-    let providers = detect_providers(&config, Some(&repo)).await?;
+    let detected = detect_providers(&config, Some(&repo)).await?;
+    let providers = if cli.config.ignore_provider_errors {
+        detected.into_providers_lossy()
+    } else {
+        detected.into_providers_strict()?
+    };
 
     // Ensure providers are registered in the database
     for provider in &providers {

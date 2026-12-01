@@ -59,7 +59,11 @@ pub async fn handle_serve(
     });
 
     debug_eprintln!("Initializing providers...");
-    let providers = detect_providers(config, Some(repo)).await?;
+    // Strict: a server that silently exposes fewer providers than configured
+    // would hand clients an incomplete view with no indication why.
+    let providers = detect_providers(config, Some(repo))
+        .await?
+        .into_providers_strict()?;
 
     // Register providers in the database
     for provider in &providers {
@@ -71,6 +75,11 @@ pub async fn handle_serve(
         })?;
     }
     debug_eprintln!("  {} provider(s) available", providers.len());
+
+    // `jaws serve` runs indefinitely. Providers now hold whatever credentials
+    // they need, so the plaintext session cache has no further use -- drop it
+    // rather than keeping provider tokens in this process's memory for days.
+    crate::credentials::clear_decrypted_cache();
 
     let server_config = ServerConfig {
         bind_addr,

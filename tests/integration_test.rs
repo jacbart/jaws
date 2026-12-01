@@ -8,12 +8,34 @@ use std::path::PathBuf;
 
 #[test]
 fn test_config_load_with_defaults() {
-    // Load config - will use defaults if no config file exists
-    let config = Config::load().unwrap();
+    // Point at a temp-dir config rather than calling bare `Config::load()`.
+    // That read the developer's real ./jaws.kdl or ~/.config/jaws/jaws.kdl, so
+    // the test passed or failed depending on the machine it ran on -- and this
+    // repo has a jaws.kdl sitting in its root.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("jaws.kdl");
+    std::fs::write(
+        &path,
+        "defaults editor=\"vim\" secrets_path=\"./.secrets\" cache_ttl=900\n",
+    )
+    .expect("write config");
 
-    // Check default values are sensible
-    assert!(!config.editor().is_empty());
-    assert!(config.cache_ttl() > 0);
+    let config = Config::load_from(Some(&path)).expect("load_from");
+
+    assert_eq!(config.editor(), "vim");
+    assert_eq!(config.cache_ttl(), 900);
+}
+
+#[test]
+fn defaults_apply_when_the_config_omits_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("jaws.kdl");
+    std::fs::write(&path, "defaults\n").expect("write config");
+
+    let config = Config::load_from(Some(&path)).expect("load_from");
+
+    assert!(!config.editor().is_empty(), "editor must have a default");
+    assert!(config.cache_ttl() > 0, "cache_ttl must have a default");
 }
 
 #[test]

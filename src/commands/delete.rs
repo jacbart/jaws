@@ -1,5 +1,6 @@
 //! Delete command handlers - deleting secrets (local, remote, or both).
 
+use crate::secrets::providers::is_local_provider_id;
 use std::io::{self, Write};
 
 use crate::cli::DeleteScope;
@@ -166,7 +167,7 @@ async fn prompt_delete_scope(
 
     if has_local && provider_id != "jaws" {
         options.push(("both", "Delete from both local and remote"));
-    } else if provider_id == "jaws" {
+    } else if is_local_provider_id(provider_id) {
         // For jaws provider, "local" is effectively "both" since it's only local
         if !has_local {
             return Err("Secret not found locally".into());
@@ -309,7 +310,7 @@ async fn delete_remote(
         .ok_or_else(|| format!("Provider '{}' not found", provider_id))?;
 
     // For jaws provider, remote delete is the same as local delete
-    if provider_id == "jaws" {
+    if is_local_provider_id(provider_id) {
         println!("Note: 'jaws' is a local-only provider. Use --scope=local to delete.");
         return Ok(());
     }

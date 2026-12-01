@@ -24,7 +24,7 @@ pub async fn handle_sync(
     for provider in providers {
         // Skip the local jaws provider — its secrets are already managed
         // directly in the database and don't need remote discovery.
-        if provider.kind() == "jaws" {
+        if provider.is_local() {
             let count = repo
                 .list_secrets_by_provider(provider.id())
                 .map(|s| s.len())
@@ -110,14 +110,14 @@ pub async fn sync_provider(
     while let Some(result) = stream.next().await {
         match result {
             Ok(secret_ref) => {
-                // For 1Password, parse the combined format "display_path|||api_ref"
-                // For AWS, the secret name is both the API ref and display name
-                let (api_ref, display_name) = if provider.kind() == "onepassword" {
-                    let parsed = SecretRef::parse(&secret_ref);
-                    (parsed.api_ref, parsed.display_path)
-                } else {
-                    (secret_ref.clone(), secret_ref.clone())
-                };
+                // The provider supplies both halves. This used to branch on
+                // provider.kind() == "onepassword" to split a "|||"-delimited
+                // string, which never matched a remote provider (kind
+                // "remote:onepassword") and stored the raw blob as both fields.
+                let SecretRef {
+                    api_ref,
+                    display_path: display_name,
+                } = secret_ref;
                 let hash = hash_api_ref(&api_ref);
 
                 let input = SecretInput {

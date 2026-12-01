@@ -1,5 +1,6 @@
 //! Public command handlers for config management.
 
+use crate::config::ProviderKind;
 use std::path::PathBuf;
 
 use ff::{FuzzyFinderSession, TuiConfig};
@@ -143,15 +144,21 @@ pub async fn handle_add_provider(kind: Option<String>) -> Result<(), Box<dyn std
     let mut config = Config::load_from(Some(&config_path))?;
     let mut pending_credentials: Vec<PendingCredential> = Vec::new();
 
-    let provider_kind = if let Some(k) = kind {
-        k.to_lowercase()
+    // One source of truth for the accepted spellings and the picker list:
+    // ProviderKind. These used to be two more hand-maintained alias tables
+    // that had already drifted from the ones in providers::detect.
+    let provider_kind: ProviderKind = if let Some(k) = kind {
+        k.parse()?
     } else {
-        let provider_types = vec![
-            "aws - Amazon Web Services Secrets Manager".to_string(),
-            "onepassword - 1Password".to_string(),
-            "bitwarden - Bitwarden Secrets Manager".to_string(),
-            "gcp - Google Cloud Secret Manager".to_string(),
-        ];
+        let selectable: Vec<ProviderKind> = ProviderKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| *k != ProviderKind::Local)
+            .collect();
+        let provider_types: Vec<String> = selectable
+            .iter()
+            .map(|k| format!("{} - {}", k.canonical(), k.label()))
+            .collect();
 
         let mut tui_config = TuiConfig::with_height(6);
         tui_config.show_help_text = false;
@@ -174,30 +181,27 @@ pub async fn handle_add_provider(kind: Option<String>) -> Result<(), Box<dyn std
         selected_str
             .split(" - ")
             .next()
-            .unwrap_or("aws")
+            .unwrap_or_default()
             .trim()
-            .to_string()
+            .parse()?
     };
 
     println!();
 
-    let added = match provider_kind.as_str() {
-        "aws" => discover_and_add_aws(&mut config, &mut pending_credentials).await?,
-        "onepassword" | "1password" | "op" => {
+    let added = match provider_kind {
+        ProviderKind::Aws => discover_and_add_aws(&mut config, &mut pending_credentials).await?,
+        ProviderKind::OnePassword => {
             discover_and_add_onepassword(&mut config, &mut pending_credentials).await?
         }
-        "bitwarden" | "bw" | "bws" => {
+        ProviderKind::Bitwarden => {
             discover_and_add_bitwarden(&mut config, &mut pending_credentials).await?
         }
-        "gcp" | "gcloud" | "google" => {
-            discover_and_add_gcp(&mut config, &mut pending_credentials).await?
-        }
-        other => {
-            return Err(format!(
-                "Unknown provider kind: '{}'. Valid kinds: aws, onepassword, bitwarden, gcp",
-                other
-            )
-            .into());
+        ProviderKind::Gcp => discover_and_add_gcp(&mut config, &mut pending_credentials).await?,
+        ProviderKind::Local => {
+            return Err(
+                "The local 'jaws' provider is always available and does not need a config entry."
+                    .into(),
+            );
         }
     };
 

@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::archive::{
     clear_ssh_key_passphrase_cache, decrypt_with_passphrase, decrypt_with_ssh_privkey,
@@ -71,7 +72,13 @@ static SSH_KEY_PATH_CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Session-scoped cache of already-decrypted credential values, keyed by
 /// (provider_id, credential_key). Avoids redundant decryption (and prompts)
 /// when the same credential is requested multiple times in a session.
-static DECRYPTED_CACHE: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
+///
+/// The values are `Zeroizing<String>`, so each one is overwritten when it is
+/// dropped instead of being left in freed heap memory for the lifetime of the
+/// process. These are provider access tokens in plaintext; a plain `String`
+/// here was the one place secret material was cached with no hygiene at all.
+static DECRYPTED_CACHE: Mutex<Option<HashMap<(String, String), Zeroizing<String>>>> =
+    Mutex::new(None);
 
 // -- Passphrase cache helpers --
 
@@ -116,7 +123,7 @@ fn cache_decrypted_value(provider_id: &str, credential_key: &str, value: &str) {
         let map = cache.get_or_insert_with(HashMap::new);
         map.insert(
             (provider_id.to_string(), credential_key.to_string()),
-            value.to_string(),
+            Zeroizing::new(value.to_string()),
         );
     }
 }
@@ -126,9 +133,21 @@ fn get_cached_decrypted_value(provider_id: &str, credential_key: &str) -> Option
     DECRYPTED_CACHE.lock().ok().and_then(|cache| {
         cache.as_ref().and_then(|map| {
             map.get(&(provider_id.to_string(), credential_key.to_string()))
-                .cloned()
+                .map(|v| v.to_string())
         })
     })
+}
+
+/// Drop every cached decrypted credential, zeroizing each value.
+///
+/// Worth calling once a long-running command no longer needs provider
+/// credentials -- notably `jaws serve`, which otherwise holds them in memory
+/// for the lifetime of the process.
+pub fn clear_decrypted_cache() {
+    if let Ok(mut cache) = DECRYPTED_CACHE.lock() {
+        // Zeroizing<String> scrubs on drop, so dropping the map is enough.
+        *cache = None;
+    }
 }
 
 // =============================================================================

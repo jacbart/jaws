@@ -1,124 +1,17 @@
 //! Save vs push split — verifies that `save` never touches a remote, and
-//! `push` only uploads rows with `pushed_at IS NULL`. Uses an in-memory mock
-//! provider so there's no network dependency.
+//! `push` only uploads rows with `pushed_at IS NULL`. Uses the shared
+//! in-memory mock provider so there's no network dependency.
 
-use async_trait::async_trait;
-use futures::stream::{self, Stream};
+mod common;
+
+use common::MockRemote;
 use jaws::config::{Config, Defaults};
 use jaws::db::{DbProvider, SecretRepository};
-use jaws::error::JawsError;
-use jaws::secrets::manager::SecretManager;
 use jaws::secrets::providers::Provider;
 use jaws::secrets::storage::working_file_path;
 use jaws::secrets::sync::{PushOutcome, SaveOutcome, push_all, save_all};
-use std::collections::HashMap;
 use std::fs;
-use std::sync::{Arc, Mutex};
 use uuid::Uuid;
-
-#[derive(Clone, Default)]
-struct MockRemote {
-    inner: Arc<Mutex<HashMap<String, String>>>,
-    id: String,
-    create_returns: Arc<Mutex<Option<String>>>,
-}
-
-impl MockRemote {
-    fn new(id: &str) -> Self {
-        Self {
-            id: id.to_string(),
-            inner: Arc::default(),
-            create_returns: Arc::default(),
-        }
-    }
-    fn snapshot(&self) -> HashMap<String, String> {
-        self.inner.lock().unwrap().clone()
-    }
-    fn set_remote(&self, name: &str, value: &str) {
-        self.inner
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), value.to_string());
-    }
-}
-
-#[async_trait]
-impl SecretManager for MockRemote {
-    fn id(&self) -> &str {
-        &self.id
-    }
-    fn kind(&self) -> &str {
-        "mock"
-    }
-    async fn get_secret(&self, name: &str) -> Result<String, JawsError> {
-        // Mimic AWS: resolve either a bare name or an ARN-like api_ref.
-        let key = name.rsplit('/').next().unwrap_or(name).to_string();
-        self.inner
-            .lock()
-            .unwrap()
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| JawsError::not_found(format!("not found: {}", key)))
-    }
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
-        Ok(self.inner.lock().unwrap().keys().cloned().collect())
-    }
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
-        let items: Vec<_> = self
-            .inner
-            .lock()
-            .unwrap()
-            .keys()
-            .cloned()
-            .map(Ok::<_, Box<dyn std::error::Error + Send>>)
-            .collect();
-        Box::new(stream::iter(items))
-    }
-    async fn create(
-        &self,
-        name: &str,
-        value: &str,
-        _description: Option<&str>,
-    ) -> Result<String, JawsError> {
-        self.inner
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), value.to_string());
-        let ref_to_return = self
-            .create_returns
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| format!("mock://{}/{}", self.id, name));
-        Ok(ref_to_return)
-    }
-    async fn update(&self, api_ref: &str, value: &str) -> Result<String, JawsError> {
-        // api_ref for our mock = the secret name.
-        let name = api_ref
-            .rsplit('/')
-            .next()
-            .map(|s| s.to_string())
-            .unwrap_or(api_ref.to_string());
-        let exists = self.inner.lock().unwrap().contains_key(&name);
-        if !exists {
-            return Err(JawsError::not_found(format!("not found: {}", name)));
-        }
-        self.inner
-            .lock()
-            .unwrap()
-            .insert(name.clone(), value.to_string());
-        Ok(api_ref.to_string())
-    }
-    async fn delete(&self, _name: &str, _force: bool) -> Result<(), JawsError> {
-        Ok(())
-    }
-    async fn rollback(&self, _: &str, _: Option<&str>) -> Result<String, JawsError> {
-        Ok("ok".to_string())
-    }
-}
 
 fn temp_root() -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("jaws-push-test-{}", Uuid::new_v4()));

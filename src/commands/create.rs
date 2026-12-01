@@ -91,7 +91,7 @@ pub async fn handle_create(
     repo.upsert_secret(&input)?;
     // Only log for remote providers — the jaws provider already logs
     // inside its own create() method.
-    if provider.kind() != "jaws" {
+    if !provider.is_local() {
         repo.log_operation("create", &provider_id, &final_name, None)?;
     }
 

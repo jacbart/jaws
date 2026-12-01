@@ -63,7 +63,7 @@ pub async fn handle_pull(
         let repo = repo.clone();
         let map = Arc::clone(&secret_map);
         let provider_id = provider.id().to_string();
-        let provider_kind = provider.kind().to_string();
+        let needs_remote_refresh = provider.needs_remote_refresh();
         let cache_ttl = config.cache_ttl();
 
         // Clone provider's stream capability - we need to move into the spawned task
@@ -98,25 +98,23 @@ pub async fn handle_pull(
                 }
             }
 
-            // 2. Check if refresh needed (skip for jaws — local secrets are
-            //    already in the DB and streaming would produce wrong api_ref values)
-            let should_refresh = if provider_kind == "jaws" {
-                false
-            } else {
-                super::sync::should_refresh_cache(&repo, &provider_id, cache_ttl).unwrap_or(true)
-            };
+            // 2. Check if a refresh is needed. Providers that are
+            //    authoritative locally opt out via needs_remote_refresh().
+            let should_refresh = needs_remote_refresh
+                && super::sync::should_refresh_cache(&repo, &provider_id, cache_ttl)
+                    .unwrap_or(true);
 
             if should_refresh {
                 // Stream from remote and update DB
                 while let Some(result) = secret_stream.next().await {
                     if let Ok(secret_ref) = result {
-                        // Parse based on provider type
-                        let (api_ref, display_name) = if provider_kind == "onepassword" {
-                            let parsed = SecretRef::parse(&secret_ref);
-                            (parsed.api_ref, parsed.display_path)
-                        } else {
-                            (secret_ref.clone(), secret_ref.clone())
-                        };
+                        // The provider already told us both halves -- no need
+                        // to guess from the provider kind, which also got this
+                        // wrong for remote providers (kind "remote:onepassword").
+                        let SecretRef {
+                            api_ref,
+                            display_path: display_name,
+                        } = secret_ref;
                         let hash = hash_api_ref(&api_ref);
 
                         let display = format!("{} | {}", provider_id, display_name);

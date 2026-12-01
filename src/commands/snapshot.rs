@@ -7,6 +7,7 @@
 //! hash and the latest `downloads.file_hash`, and record a new version when
 //! they differ.
 
+use crate::secrets::providers::is_local_provider_id;
 use chrono::Utc;
 
 use crate::config::Config;
@@ -72,7 +73,7 @@ pub fn check_and_snapshot(
     )?;
 
     // Local jaws has no remote; remote providers are picked up by `jaws push`.
-    let pushed_at = if secret.provider_id == "jaws" {
+    let pushed_at = if is_local_provider_id(&secret.provider_id) {
         Some(Utc::now())
     } else {
         None

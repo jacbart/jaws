@@ -19,7 +19,8 @@ mod save;
 mod serve;
 pub mod snapshot;
 mod status;
-mod sync;
+// Public so integration tests can drive sync_provider directly.
+pub mod sync;
 
 pub use clean::handle_clean;
 pub use config_cmd::{

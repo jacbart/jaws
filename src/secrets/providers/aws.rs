@@ -1,5 +1,5 @@
 use crate::error::JawsError;
-use crate::secrets::manager::SecretManager;
+use crate::secrets::manager::{SecretManager, SecretRef, SecretRefResult};
 use async_trait::async_trait;
 use aws_sdk_secretsmanager::Client;
 use futures::stream::{self, Stream};
@@ -43,7 +43,7 @@ impl SecretManager for AwsSecretManager {
         Ok(secret_value.to_string())
     }
 
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError> {
         let builder = self.client.list_secrets().into_paginator();
         let mut stream = builder.send();
         let mut secrets = Vec::new();
@@ -52,7 +52,7 @@ impl SecretManager for AwsSecretManager {
             let page = page.map_err(JawsError::aws)?;
             for secret in page.secret_list() {
                 if let Some(name) = secret.name() {
-                    secrets.push(name.to_string());
+                    secrets.push(SecretRef::plain(name));
                 }
             }
         }
@@ -60,10 +60,7 @@ impl SecretManager for AwsSecretManager {
         Ok(secrets)
     }
 
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin> {
         let client = self.client.clone();
         let builder = client.list_secrets().into_paginator();
         let paginator_stream = builder.send();
@@ -73,7 +70,7 @@ impl SecretManager for AwsSecretManager {
             |(mut paginator, mut current_items)| async move {
                 if !current_items.is_empty() {
                     let name = current_items.remove(0);
-                    return Some((Ok(name), (paginator, current_items)));
+                    return Some((Ok(SecretRef::plain(name)), (paginator, current_items)));
                 }
 
                 match paginator.next().await {
@@ -88,7 +85,10 @@ impl SecretManager for AwsSecretManager {
                             None
                         } else {
                             current_items = names[1..].to_vec();
-                            Some((Ok(names[0].clone()), (paginator, current_items)))
+                            Some((
+                                Ok(SecretRef::plain(names[0].clone())),
+                                (paginator, current_items),
+                            ))
                         }
                     }
                     Some(Err(e)) => Some((

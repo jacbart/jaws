@@ -2,6 +2,7 @@
 //!
 //! These are reusable by both `jaws config init` and `jaws config provider add`.
 
+use crate::config::ProviderKind;
 use std::process::Command;
 
 use ff::{FuzzyFinderSession, TuiConfig};
@@ -132,13 +133,16 @@ pub(super) async fn discover_and_add_onepassword(
 
     println!("Checking for 1Password...");
 
-    let has_token = std::env::var(op_token_env).is_ok();
+    // `config init` runs before any credential is stored, so the environment
+    // variable is the only possible source here.
+    let op_token = std::env::var(op_token_env)
+        .ok()
+        .filter(|t| !t.trim().is_empty());
 
-    if has_token {
+    if let Some(op_token) = op_token {
         println!("Found {}. Discovering vaults...", op_token_env);
 
-        match OnePasswordSecretManager::from_sdk("op-discovery".to_string(), None, op_token_env)
-            .await
+        match OnePasswordSecretManager::from_sdk("op-discovery".to_string(), None, &op_token).await
         {
             Ok(manager) => match manager.list_vaults() {
                 Ok(vaults) if !vaults.is_empty() => {
@@ -205,14 +209,14 @@ pub(super) async fn discover_and_add_onepassword(
         if config
             .providers
             .iter()
-            .any(|p| matches!(p.kind.as_str(), "onepassword" | "1password" | "op"))
+            .any(|p| p.kind.parse::<ProviderKind>().ok() == Some(ProviderKind::OnePassword))
             && let Ok(token) = std::env::var(op_token_env)
             && confirm("Store encrypted copy of 1Password service account token?")
         {
             let store_id = config
                 .providers
                 .iter()
-                .find(|p| matches!(p.kind.as_str(), "onepassword" | "1password" | "op"))
+                .find(|p| p.kind.parse::<ProviderKind>().ok() == Some(ProviderKind::OnePassword))
                 .map(|p| p.id.clone())
                 .unwrap_or_else(|| "op".to_string());
             pending_credentials.push(PendingCredential {
@@ -406,14 +410,14 @@ pub(super) async fn discover_and_add_bitwarden(
         if config
             .providers
             .iter()
-            .any(|p| matches!(p.kind.as_str(), "bw" | "bitwarden" | "bws"))
+            .any(|p| p.kind.parse::<ProviderKind>().ok() == Some(ProviderKind::Bitwarden))
             && let Ok(token) = std::env::var(bw_token_env)
             && confirm("Store encrypted copy of Bitwarden access token?")
         {
             let store_id = config
                 .providers
                 .iter()
-                .find(|p| matches!(p.kind.as_str(), "bw" | "bitwarden" | "bws"))
+                .find(|p| p.kind.parse::<ProviderKind>().ok() == Some(ProviderKind::Bitwarden))
                 .map(|p| p.id.clone())
                 .unwrap_or_else(|| "bw".to_string());
             pending_credentials.push(PendingCredential {

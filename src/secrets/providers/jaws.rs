@@ -14,11 +14,28 @@ use uuid::Uuid;
 
 use crate::db::{SecretInput, SecretRepository, init_db};
 use crate::error::JawsError;
-use crate::secrets::manager::SecretManager;
+use crate::secrets::manager::{SecretManager, SecretRef, SecretRefResult};
 use crate::secrets::storage::{
     compute_content_hash, delete_all_archives, delete_working_file, hash_api_ref, load_secret_file,
     read_working_file, write_secret_version,
 };
+
+/// The provider id of the local store.
+///
+/// Fixed rather than user-configurable: `detect_providers` always registers
+/// the local provider under this id. Database rows carry only the id string,
+/// so the row-oriented code paths compare against this instead of having a
+/// `SecretManager` to ask.
+pub const LOCAL_PROVIDER_ID: &str = "jaws";
+
+/// Whether a provider id refers to the local store.
+///
+/// Prefer [`SecretManager::is_local`] when you actually hold the provider --
+/// it also answers correctly for a provider reached over the network, whose
+/// id is prefixed with the server name (e.g. `myserver/jaws`).
+pub fn is_local_provider_id(provider_id: &str) -> bool {
+    provider_id == LOCAL_PROVIDER_ID
+}
 
 /// Local secret manager that stores secrets in the jaws secrets directory.
 /// This provider is always available without any external configuration.
@@ -76,6 +93,17 @@ impl SecretManager for JawsSecretManager {
         true
     }
 
+    /// The jaws provider is the local store: there is no remote to push to.
+    fn is_local(&self) -> bool {
+        true
+    }
+
+    /// Local secrets are already in the database, so streaming a "remote"
+    /// listing would only produce wrong api_ref values.
+    fn needs_remote_refresh(&self) -> bool {
+        false
+    }
+
     async fn get_secret(&self, api_ref: &str) -> Result<String, JawsError> {
         let repo = self.get_repo()?;
         // Look up by api_ref first, then fall back to display_name. Remote
@@ -101,37 +129,39 @@ impl SecretManager for JawsSecretManager {
         }
     }
 
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError> {
         let repo = self.get_repo()?;
         let secrets = repo.list_secrets_by_provider(&self.id)?;
-        Ok(secrets.into_iter().map(|s| s.display_name).collect())
+        Ok(secrets
+            .into_iter()
+            .map(|s| SecretRef::plain(s.display_name))
+            .collect())
     }
 
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin> {
         let db_path = self.secrets_path.join("jaws.db");
         let provider_id = self.id.clone();
 
-        let secrets: Vec<Result<String, Box<dyn std::error::Error + Send>>> =
-            match init_db(&db_path) {
-                Ok(conn) => {
-                    let repo = SecretRepository::new(conn);
-                    match repo.list_secrets_by_provider(&provider_id) {
-                        Ok(secrets) => secrets.into_iter().map(|s| Ok(s.display_name)).collect(),
-                        Err(e) => {
-                            let msg = e.to_string();
-                            vec![Err(Box::new(std::io::Error::other(msg))
-                                as Box<dyn std::error::Error + Send>)]
-                        }
+        let secrets: Vec<SecretRefResult> = match init_db(&db_path) {
+            Ok(conn) => {
+                let repo = SecretRepository::new(conn);
+                match repo.list_secrets_by_provider(&provider_id) {
+                    Ok(secrets) => secrets
+                        .into_iter()
+                        .map(|s| Ok(SecretRef::plain(s.display_name)))
+                        .collect(),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        vec![Err(Box::new(std::io::Error::other(msg))
+                            as Box<dyn std::error::Error + Send>)]
                     }
                 }
-                Err(e) => {
-                    vec![Err(Box::new(std::io::Error::other(e.to_string()))
-                        as Box<dyn std::error::Error + Send>)]
-                }
-            };
+            }
+            Err(e) => {
+                vec![Err(Box::new(std::io::Error::other(e.to_string()))
+                    as Box<dyn std::error::Error + Send>)]
+            }
+        };
 
         Box::new(stream::iter(secrets))
     }

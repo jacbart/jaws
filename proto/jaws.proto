@@ -78,8 +78,13 @@ message ListSecretsRequest {
 }
 
 message SecretEntry {
-  // Secret name / reference.
+  // What to show the user. For most providers this equals api_ref; for
+  // 1Password it is the readable "vault/item/field" path.
   string name = 1;
+  // What to pass back to the provider API (e.g. "op://vault/item/field").
+  // Added in 1.6: an older server leaves this empty, in which case the
+  // client falls back to `name`.
+  string api_ref = 2;
 }
 
 message GetSecretRequest {

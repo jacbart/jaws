@@ -454,3 +454,69 @@ mod tests {
         assert_eq!(kdl_escape("plain"), "plain");
     }
 }
+
+#[cfg(test)]
+mod doc_tests {
+    use super::super::types::Config;
+
+    /// The exact provider snippets printed in `docs/configuration.md` must
+    /// parse. `force_cli` was documented with an underscore, but knuffel maps
+    /// field names to kebab-case child nodes, so that spelling was silently
+    /// wrong -- and nothing caught it because no test parsed KDL at all.
+    #[test]
+    fn documented_config_snippets_parse() {
+        let documented = r#"
+defaults editor="vim" secrets_path="./.secrets" cache_ttl=900 max_versions=10
+
+provider "aws-prod" kind="aws" {
+    profile "production"
+    region "us-east-1"
+}
+
+provider "gcp-prod" kind="gcp" {
+    project "my-gcp-project-id"
+}
+
+provider "op" kind="onepassword" {
+    vault "all"
+}
+
+provider "op-biometric" kind="onepassword" {
+    vault "abc123"
+    force-cli true
+}
+
+provider "bw-prod" kind="bitwarden" {
+    vault "project-id"
+    organization "org-id"
+    token-env "BWS_ACCESS_TOKEN"
+}
+"#;
+
+        let config = knuffel::parse::<Config>("docs.kdl", documented)
+            .unwrap_or_else(|e| panic!("documented config does not parse: {e}"));
+
+        assert_eq!(config.providers.len(), 5);
+        let biometric = config
+            .providers
+            .iter()
+            .find(|p| p.id == "op-biometric")
+            .expect("op-biometric present");
+        assert_eq!(
+            biometric.force_cli,
+            Some(true),
+            "force-cli must be the documented spelling"
+        );
+        let bw = config
+            .providers
+            .iter()
+            .find(|p| p.id == "bw-prod")
+            .expect("bw-prod present");
+        assert_eq!(bw.token_env.as_deref(), Some("BWS_ACCESS_TOKEN"));
+        assert_eq!(
+            config.defaults.and_then(|d| d.max_versions),
+            Some(10),
+            "max_versions must be the documented spelling"
+        );
+    }
+}

@@ -1,5 +1,5 @@
 use crate::error::JawsError;
-use crate::secrets::manager::SecretManager;
+use crate::secrets::manager::{SecretManager, SecretRef, SecretRefResult};
 use async_trait::async_trait;
 use bitwarden::{
     Client, ClientSettings, DeviceType,
@@ -25,32 +25,21 @@ pub struct BitwardenSecretManager {
 }
 
 impl BitwardenSecretManager {
-    /// Create a new Bitwarden secret manager
+    /// Create a new Bitwarden secret manager.
+    ///
+    /// `token` is the access token itself. It used to be the *name* of an
+    /// environment variable, which meant a credential decrypted from the
+    /// store had to be written into the process environment first -- visible
+    /// to every child process and to `/proc/<pid>/environ`.
     pub async fn new(
         provider_id: String,
         project_id: Option<String>,
-        token_env: &str,
+        token: &str,
         organization_id: Option<String>,
     ) -> Result<Self, JawsError> {
-        // Get token from environment
-        let token = env::var(token_env).map_err(|_| {
-            JawsError::provider(
-                "bitwarden",
-                format!(
-                    "Environment variable '{}' not set. Please set it to your Bitwarden Access Token.",
-                    token_env
-                ),
-            )
-        })?;
-
+        let token = token.trim();
         if token.is_empty() {
-            return Err(JawsError::provider(
-                "bitwarden",
-                format!(
-                    "Environment variable '{}' is empty. Please set it to your Bitwarden Access Token.",
-                    token_env
-                ),
-            ));
+            return Err(JawsError::provider("bitwarden", "Access token is empty."));
         }
 
         let organization_id = if let Some(id) = organization_id {
@@ -76,7 +65,7 @@ impl BitwardenSecretManager {
         let client = Client::new(Some(settings));
 
         let request = AccessTokenLoginRequest {
-            access_token: token,
+            access_token: token.to_string(),
             state_file: None,
         };
         client
@@ -193,23 +182,20 @@ impl SecretManager for BitwardenSecretManager {
         Ok(response.value)
     }
 
-    async fn list_all(&self) -> Result<Vec<String>, JawsError> {
+    async fn list_all(&self) -> Result<Vec<SecretRef>, JawsError> {
         let responses = self.list_secret_identifiers().await?;
 
         let mut names = Vec::new();
         for response in responses {
             for secret in response.data {
-                names.push(secret.key);
+                names.push(SecretRef::plain(secret.key));
             }
         }
 
         Ok(names)
     }
 
-    fn list_secrets_stream(
-        &self,
-    ) -> Box<dyn Stream<Item = Result<String, Box<dyn std::error::Error + Send>>> + Send + Unpin>
-    {
+    fn list_secrets_stream(&self) -> Box<dyn Stream<Item = SecretRefResult> + Send + Unpin> {
         let client = self.client.clone();
         let project_id = self.project_id;
         let organization_id = self.organization_id.unwrap_or(Uuid::nil());
@@ -233,17 +219,20 @@ impl SecretManager for BitwardenSecretManager {
 
             match result {
                 Ok(response) => {
-                    let names: Vec<String> = response.data.into_iter().map(|s| s.key).collect();
+                    let names: Vec<SecretRef> = response
+                        .data
+                        .into_iter()
+                        .map(|s| SecretRef::plain(s.key))
+                        .collect();
                     Ok(names)
                 }
                 Err(e) => Err(e),
             }
         })
         .flat_map(
-            |result: Result<Vec<String>, Box<dyn std::error::Error + Send>>| match result {
+            |result: Result<Vec<SecretRef>, Box<dyn std::error::Error + Send>>| match result {
                 Ok(names) => {
-                    let items: Vec<Result<String, Box<dyn std::error::Error + Send>>> =
-                        names.into_iter().map(Ok).collect();
+                    let items: Vec<SecretRefResult> = names.into_iter().map(Ok).collect();
                     stream::iter(items)
                 }
                 Err(e) => stream::iter(vec![Err(e)]),

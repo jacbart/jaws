@@ -1,0 +1,21 @@
+# Keep this list in sync with the `[advisories].ignore` list in deny.toml.
+#
+# `docs/development.md` tells the reader to run both `cargo audit` and
+# `cargo deny check`. cargo-audit does not read deny.toml, so without this file
+# the two tools disagreed -- audit reported vulnerabilities that deny had been
+# told to ignore, which trains you to ignore audit output entirely.
+#
+# Every entry here is unfixable from this repository. See deny.toml for the
+# per-advisory reasoning.
+[advisories]
+ignore = [
+  "RUSTSEC-2023-0071", # rsa Marvin Attack: no upstream fix in age / bitwarden-crypto
+  "RUSTSEC-2026-0459", # libsqlite3-sys / SQLite CVE: rusqlite capped <0.40 by bitwarden-state
+  "RUSTSEC-2026-0620", # curve25519-dalek AVX-512: no 5.1.0 path via bitwarden-crypto
+  "RUSTSEC-2024-0370", # proc-macro-error unmaintained (knuffel)
+  "RUSTSEC-2026-0173", # proc-macro-error2 unmaintained (bitwarden, age)
+  "RUSTSEC-2026-0374", # basic-toml unmaintained (AWS SDK)
+  "RUSTSEC-2026-0441", # pin-utils unmaintained
+  "RUSTSEC-2025-0119", # number_prefix unmaintained (indicatif)
+  "RUSTSEC-2026-0543", # chrono unmaintained: direct dep, migration is separate work
+]

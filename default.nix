@@ -54,7 +54,7 @@ rustPlatform.buildRustPackage {
   meta = with lib; {
     description = "flake for ${pname} version ${version}";
     homepage = "https://github.com/jacbart/jaws";
-    license = with licenses; [ mpl20 ];
+    license = with licenses; [ gpl3Only ];
     maintainers = with maintainers; [ jacbart ];
   };
 }

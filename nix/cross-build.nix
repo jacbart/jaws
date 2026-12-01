@@ -188,7 +188,7 @@ pkgs.stdenv.mkDerivation {
   meta = with lib; {
     description = "${pname} cross-compiled for ${targetTriple}";
     homepage = "https://github.com/jacbart/jaws";
-    license = with licenses; [ mpl20 ];
+    license = with licenses; [ gpl3Only ];
     maintainers = with maintainers; [ jacbart ];
     platforms = platforms.all;
   };
