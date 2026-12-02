@@ -1,6 +1,6 @@
 [package]
 name = "jaws"
-version = "1.5.3"
+version = "1.6.0"
 edition = "2024"
 description = "A CLI tool and library for managing secrets from multiple providers"
 license = "GPL-3.0-only"
