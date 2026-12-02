@@ -25,7 +25,7 @@ pub fn handle_clean(
         .collect();
     let remote_secrets: Vec<_> = all_secrets
         .iter()
-        .filter(|s| s.provider_id != "jaws")
+        .filter(|s| !is_local_provider_id(&s.provider_id))
         .collect();
 
     // Get all downloaded files info
@@ -36,7 +36,7 @@ pub fn handle_clean(
         .collect();
     let remote_downloads: Vec<_> = downloaded
         .iter()
-        .filter(|(s, _)| s.provider_id != "jaws")
+        .filter(|(s, _)| !is_local_provider_id(&s.provider_id))
         .collect();
 
     // Count working files + version archives.

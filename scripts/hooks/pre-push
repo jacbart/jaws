@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# The real gate. Everything `make check` runs: formatting, clippy with warnings
+# denied, the test suite, the docs drift check, and the dependency audit.
+#
+# This is where jaws' CI lives. There is no hosted CI by design, so if this is
+# skipped, nothing else is going to catch it.
+set -euo pipefail
+
+if [ "${JAWS_SKIP_HOOKS:-}" = "1" ]; then
+	echo "pre-push: skipped (JAWS_SKIP_HOOKS=1)"
+	exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if command -v make >/dev/null 2>&1; then
+	MAKE=(make)
+else
+	MAKE=(nix develop -c make)
+fi
+
+if ! "${MAKE[@]}" check; then
+	echo
+	echo "pre-push: the quality gate failed." >&2
+	echo "  rerun:  make check" >&2
+	echo "  skip:   JAWS_SKIP_HOOKS=1 git push ..." >&2
+	exit 1
+fi

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Fast gate only. A pre-commit hook that takes more than a second or two gets
+# bypassed, and a bypassed hook is worse than none -- so this checks formatting
+# and nothing else. The real gate is pre-push.
+set -euo pipefail
+
+if [ "${JAWS_SKIP_HOOKS:-}" = "1" ]; then
+	echo "pre-commit: skipped (JAWS_SKIP_HOOKS=1)"
+	exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+if command -v cargo >/dev/null 2>&1; then
+	NIX=()
+else
+	NIX=(nix develop -c)
+fi
+
+fail() {
+	echo
+	echo "pre-commit: $1" >&2
+	echo "  fix:  make fmt" >&2
+	echo "  skip: JAWS_SKIP_HOOKS=1 git commit ..." >&2
+	exit 1
+}
+
+if git diff --cached --name-only --diff-filter=ACM | grep -q '\.rs$'; then
+	"${NIX[@]}" cargo fmt --all --check || fail "Rust code is not formatted"
+fi
+
+if git diff --cached --name-only --diff-filter=ACM | grep -q '\.nix$'; then
+	if command -v nixfmt >/dev/null 2>&1; then
+		# shellcheck disable=SC2046
+		nixfmt --check $(find . -name '*.nix' -print) || fail "Nix code is not formatted"
+	else
+		nix fmt >/dev/null
+		git diff --quiet -- '*.nix' || fail "Nix code is not formatted"
+	fi
+fi

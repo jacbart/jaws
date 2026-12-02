@@ -19,7 +19,7 @@ pub fn init_db(path: &Path) -> Result<Connection, JawsError> {
         crate::utils::create_dir_restricted(parent)?;
     }
 
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
 
     // Restrict the database file itself (contains encrypted credentials).
     // Not `let _ =`: silently leaving the DB world-readable is not acceptable.
@@ -37,7 +37,20 @@ pub fn init_db(path: &Path) -> Result<Connection, JawsError> {
         set_schema_version(&conn, SCHEMA_VERSION)?;
     } else if version < SCHEMA_VERSION {
         // Run migrations
-        migrate(&conn, version, SCHEMA_VERSION)?;
+        migrate(&mut conn, version, SCHEMA_VERSION)?;
+    } else if version > SCHEMA_VERSION {
+        // A database written by a newer jaws. Neither branch above matched, so
+        // this used to fall through and hand back the connection -- the older
+        // binary then read columns that had moved and wrote rows violating
+        // constraints it had never heard of. Guessing is not an option for a
+        // secrets database.
+        return Err(JawsError::validation(format!(
+            "Database at {} uses schema version {}, but this jaws only understands {}. \
+             Upgrade jaws to open it.",
+            path.display(),
+            version,
+            SCHEMA_VERSION
+        )));
     }
 
     Ok(conn)
@@ -174,7 +187,61 @@ fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn migrate(conn: &Connection, from_version: i32, to_version: i32) -> rusqlite::Result<()> {
+/// Apply every migration step from `from_version` up to `to_version`.
+///
+/// The whole run is one transaction. Without it, each step committed as it ran
+/// while `set_schema_version` only fired at the end, so a migration that failed
+/// partway left the applied DDL committed and the recorded version unchanged --
+/// the next open re-entered the same arm, hit `duplicate column name`, and
+/// failed identically forever. SQLite has transactional DDL, so a failed
+/// migration is now a clean no-op and the user can downgrade or report it
+/// instead of being left with an unopenable database.
+fn migrate(conn: &mut Connection, from_version: i32, to_version: i32) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    migrate_in_tx(&tx, from_version, to_version)?;
+    tx.commit()
+}
+
+/// True if `table` already has a column named `column`.
+///
+/// Needed because the `ALTER TABLE ... ADD COLUMN` steps below are not safe to
+/// run blind. `create_tables` has always written the *latest* schema, but
+/// `SCHEMA_VERSION` was not always bumped alongside it -- so databases exist
+/// that record version 2 while already having `downloads.filename`, which the
+/// v4 -> v5 arm would then try to add again. That made the database permanently
+/// unopenable: `duplicate column name: filename`, on every single open.
+fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Add a column only if it is not already there, so a migration arm is safe to
+/// re-run and safe to apply to a database whose tables are ahead of its
+/// recorded version. The SQL counterpart of `CREATE TABLE IF NOT EXISTS`, which
+/// every table-creating arm below already uses.
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> rusqlite::Result<()> {
+    if column_exists(conn, table, column)? {
+        return Ok(());
+    }
+    conn.execute(
+        &format!("ALTER TABLE {} ADD COLUMN {} {}", table, column, definition),
+        [],
+    )?;
+    Ok(())
+}
+
+fn migrate_in_tx(conn: &Connection, from_version: i32, to_version: i32) -> rusqlite::Result<()> {
     for version in from_version..to_version {
         match version {
             0 => {
@@ -185,7 +252,7 @@ fn migrate(conn: &Connection, from_version: i32, to_version: i32) -> rusqlite::R
                 // Migration from v1 to v2:
                 // - Add description column to secrets
                 // - Add operations table
-                conn.execute("ALTER TABLE secrets ADD COLUMN description TEXT", [])?;
+                add_column_if_missing(conn, "secrets", "description", "TEXT")?;
                 conn.execute_batch(
                     r#"
                     CREATE TABLE IF NOT EXISTS operations (
@@ -254,10 +321,7 @@ fn migrate(conn: &Connection, from_version: i32, to_version: i32) -> rusqlite::R
             4 => {
                 // Migration from v4 to v5:
                 // - Add filename column to downloads (was missing in early schemas)
-                conn.execute(
-                    "ALTER TABLE downloads ADD COLUMN filename TEXT NOT NULL DEFAULT ''",
-                    [],
-                )?;
+                add_column_if_missing(conn, "downloads", "filename", "TEXT NOT NULL DEFAULT ''")?;
             }
             5 => {
                 // Migration from v5 to v6:
@@ -271,7 +335,7 @@ fn migrate(conn: &Connection, from_version: i32, to_version: i32) -> rusqlite::R
                 //   path `.versions/{provider}/{name}/v{N}`. The actual file
                 //   moves on disk are handled by `secrets::migration` after
                 //   `init_db` returns.
-                conn.execute("ALTER TABLE downloads ADD COLUMN pushed_at TEXT", [])?;
+                add_column_if_missing(conn, "downloads", "pushed_at", "TEXT")?;
                 conn.execute(
                     "UPDATE downloads SET pushed_at = downloaded_at WHERE pushed_at IS NULL",
                     [],

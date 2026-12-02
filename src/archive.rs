@@ -4,7 +4,7 @@
 //! and the `tar` crate for archiving.
 
 use age::secrecy::SecretString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -70,9 +70,13 @@ pub fn export_secrets(
         }
     };
 
-    // Write to output file
-    let mut output_file = File::create(output_path)?;
-    output_file.write_all(&encrypted_data)?;
+    // Write to output file.
+    //
+    // The contents are age-encrypted, so this is not a disclosure -- but it was
+    // the last unrestricted create in the tree, and "every write goes through
+    // write_restricted*" is a far easier invariant to keep than "every write
+    // except this one".
+    crate::utils::write_restricted(output_path, &encrypted_data)?;
 
     Ok(encrypted_data.len() as u64)
 }

@@ -13,17 +13,37 @@ use crate::utils::parse_secret_ref;
 
 use super::snapshot::{check_and_snapshot, is_dirty};
 
+/// The user-supplied half of `jaws rollback`, mirroring the `Commands::Rollback`
+/// clap variant. Kept together so the dispatcher below takes the config, the
+/// repository, the providers and "what the user asked for" rather than eight
+/// positional arguments.
+pub struct RollbackArgs {
+    /// Secret to roll back; `None` opens the picker.
+    pub secret_name: Option<String>,
+    /// Local version number to restore.
+    pub version: Option<i32>,
+    /// Open the restored content in the configured editor before writing it.
+    pub edit: bool,
+    /// Roll back on the remote provider instead of the local working copy.
+    pub remote: bool,
+    /// Provider-side version identifier, for `--remote`.
+    pub version_id: Option<String>,
+}
+
 /// Handle the unified rollback command - can rollback locally or on remote provider
 pub async fn handle_rollback(
     config: &Config,
     repo: &SecretRepository,
     providers: &[Provider],
-    secret_name: Option<String>,
-    version: Option<i32>,
-    edit: bool,
-    remote: bool,
-    version_id: Option<String>,
+    args: RollbackArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let RollbackArgs {
+        secret_name,
+        version,
+        edit,
+        remote,
+        version_id,
+    } = args;
     if remote {
         handle_remote_rollback(config, providers, secret_name, version_id).await
     } else {

@@ -3,6 +3,7 @@
 ## Table of Contents
 
 - [Dev Shell](#dev-shell)
+- [Quality Gates](#quality-gates)
 - [Building from Source](#building-from-source)
 - [Running Tests](#running-tests)
 - [Dependency Auditing](#dependency-auditing)
@@ -24,6 +25,7 @@ nix develop
 This provides:
 - Rust toolchain (with `rust-src`, `rust-analyzer`)
 - `bacon` (auto-rebuild on save)
+- `gnumake` (the `make` targets below)
 - `lldb` (debugger)
 - `cargo-zigbuild` (cross-compilation)
 - `cargo-deny` (dependency license and advisory checks)
@@ -32,6 +34,88 @@ This provides:
 - `vhs`, `ttyd`, `ffmpeg` (demo recording)
 
 Environment variables for OpenSSL and the 1Password SDK are pre-configured.
+
+---
+
+## Quality Gates
+
+**There is no hosted CI, by design.** No GitHub Actions, no external runner.
+The gate is local, and it is two layers:
+
+| | What it is | When |
+|---|---|---|
+| `nix flake check` | The authoritative gate. Hermetic — same inputs, same result, any machine. | Before a release, and whenever you want certainty |
+| `make check` | The same checks run directly in the dev shell. Faster, no sandbox round-trip. | The edit loop, and automatically on `git push` |
+
+Install the git hooks once per clone:
+
+```bash
+make hooks
+```
+
+That symlinks two hooks into `.git/hooks`:
+
+- **pre-commit** — formatting only, so it stays fast enough not to be bypassed.
+- **pre-push** — `make check` in full. This is the thing standing between a
+  broken tree and `origin`.
+
+Set `JAWS_SKIP_HOOKS=1` to bypass either one.
+
+### Targets
+
+```
+make check      # fmt + clippy + test + docs-check + audit  (the full gate)
+make fmt        # cargo fmt --all, then nix fmt
+make fmt-check  # fail if anything is unformatted
+make lint       # clippy with warnings denied
+make test       # cargo test
+make docs       # regenerate docs/commands.md from the binary
+make docs-check # fail if docs/commands.md is stale
+make audit      # cargo deny check + cargo audit  (needs network)
+make build      # cargo build --release
+make flake      # nix flake check
+make hooks      # install the git hooks
+make clean      # cargo clean + rm -rf dist result
+make help       # list all of the above
+```
+
+`make` goes through `nix develop -c` automatically when `cargo` is not already
+on `PATH`, so the targets work from inside or outside the dev shell.
+
+### What `nix flake check` covers
+
+`nix/checks.nix` defines five derivations:
+
+| Check | Runs |
+|---|---|
+| `fmt` | `rustfmt --check` over `src/` and `tests/` |
+| `clippy` | `cargo clippy --all-targets -- -D warnings` |
+| `test` | the package itself — `buildRustPackage` runs `cargo test` in its `checkPhase` |
+| `deny` | `cargo deny check licenses bans sources` |
+| `nixfmt` | `nixfmt --check` over every `*.nix` |
+
+**`cargo audit` and `cargo deny check advisories` are deliberately absent from
+`nix flake check`.** Both fetch an advisory database over the network, and the
+Nix build sandbox has none. They run in `make audit` and in
+`scripts/release.sh` instead — a check that needs the network cannot be
+hermetic, so pretending otherwise would just make `nix flake check` fail
+offline.
+
+### Lints
+
+`[lints]` in `Cargo.toml` denies `clippy::all` and `unsafe_op_in_unsafe_fn`.
+Keeping them there rather than on the command line means `cargo clippy`,
+`make lint`, `nix flake check` and rust-analyzer in your editor all agree.
+
+An `#[allow]` is fine when the lint is genuinely wrong for the site — with a
+one-line comment saying why. Without the reason it is indistinguishable from
+giving up.
+
+### `nix fmt`
+
+Formats Rust and Nix in one pass (`nix/formatter.nix`). It drives `rustfmt`
+directly rather than `cargo fmt`, matching the `fmt` check exactly — a
+formatter and its own check must not be able to disagree.
 
 ---
 
@@ -78,11 +162,16 @@ What the suite actually covers today:
 - Archive passphrase encryption round-trip (`src/archive.rs`)
 - Template injection fallback logic (`tests/test_pull_inject.rs`)
 - `server_name` validation (`src/client/mod.rs`)
+- Schema creation and the full v1 -> v6 migration chain, including row
+  survival, that a failed migration rolls back, that a future schema version
+  is refused, and that a database whose tables run ahead of its recorded
+  version still migrates (`tests/test_db_schema.rs`)
 
 Still untested, in rough order of risk: the 1Password FFI layer
 (`src/secrets/providers/onepassword/ffi.rs`, ~970 lines and 33 `unsafe`
 blocks), the gRPC service and mTLS handshake, the AWS/GCP/Bitwarden providers,
-and most of `src/commands/`.
+and most of `src/commands/`. `src/db/repository.rs` has its schema covered but
+not its queries.
 
 ---
 
@@ -106,7 +195,9 @@ mirrors that ignore list, because `cargo audit` does not read `deny.toml` and
 the two tools otherwise disagree. **Keep them in sync** -- if you add an ignore
 to one, add it to the other.
 
-Both run as part of `scripts/release.sh`.
+Both run as part of `make audit` and `scripts/release.sh`. Neither is in
+`nix flake check`: they fetch an advisory database, and the Nix build sandbox
+has no network.
 
 ### Known unfixable advisories
 
@@ -178,12 +269,14 @@ dist/
 
 ## Release Process
 
-1. Update version in `Cargo.toml`
-2. Update `CHANGELOG.md`
-3. Run `./scripts/generate-docs.sh` to refresh command reference
-4. Run `./scripts/release.sh <VERSION>`:
+1. Update `CHANGELOG.md`
+2. Run `make check` and `nix flake check`
+3. Run `./scripts/release.sh <VERSION>`:
    - Bumps `Cargo.toml` and the README version badge
-   - Gates on `cargo fmt --check`, `clippy`, `test`, `deny check` and `audit`
+   - Gates on `cargo fmt --check`, `clippy -D warnings`, `test`, the
+     `docs/commands.md` drift check, `deny check` and `audit` -- the same
+     gates as `make check`, spelled out so a release does not depend on `make`
+     being installed
    - Verifies the Nix native build
    - Cross-compiles for all targets
    - Warns if `CHANGELOG.md` has no section for the new version
@@ -203,7 +296,14 @@ Auto-generate the command reference from `--help` output:
 ./scripts/generate-docs.sh
 ```
 
-This updates `docs/commands.md` with the current CLI flags and options. Run it before releases or when adding new commands.
+This updates `docs/commands.md` with the current CLI flags and options. Run it
+whenever you add or change a command -- `make check` fails if the committed
+file no longer matches the binary, so this is not something you have to
+remember. `make docs` is the same thing.
+
+That gate exists because the file once documented a `-d` short flag for
+`jaws create --description` that collided with the global `-d, --debug` and
+made the command panic on every debug build.
 
 ---
 

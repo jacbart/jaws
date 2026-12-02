@@ -19,6 +19,7 @@ pkgs.mkShell {
       ];
     })
     bacon
+    gnumake # the Makefile is the front door for the quality gates
     cargo-deny
     cargo-audit # docs/development.md and docs/security.md both tell you to run this
     lldb

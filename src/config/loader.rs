@@ -218,7 +218,11 @@ defaults editor="vim" secrets_path="./.secrets" cache_ttl=900
 // }
 "#;
 
-        std::fs::write(&config_path, kdl_content)?;
+        // Same 0600 as `Config::save` uses. A bare `fs::write` here left a
+        // freshly-initialised jaws.kdl at the umask default while every later
+        // save tightened it, which is a confusing thing for a secrets tool to
+        // do with the file naming its secrets_path.
+        crate::utils::write_restricted_str(&config_path, kdl_content)?;
         Ok(config_path)
     }
 

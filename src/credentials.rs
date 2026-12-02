@@ -69,6 +69,10 @@ static PASSPHRASE_CACHE: Mutex<Option<SecretString>> = Mutex::new(None);
 /// need to provide or confirm the path once per invocation.
 static SSH_KEY_PATH_CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// Contents of [`DECRYPTED_CACHE`]. Named rather than written inline because
+/// the nested generic is otherwise unreadable at the use site.
+type DecryptedCache = HashMap<(String, String), Zeroizing<String>>;
+
 /// Session-scoped cache of already-decrypted credential values, keyed by
 /// (provider_id, credential_key). Avoids redundant decryption (and prompts)
 /// when the same credential is requested multiple times in a session.
@@ -77,8 +81,7 @@ static SSH_KEY_PATH_CACHE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// dropped instead of being left in freed heap memory for the lifetime of the
 /// process. These are provider access tokens in plaintext; a plain `String`
 /// here was the one place secret material was cached with no hygiene at all.
-static DECRYPTED_CACHE: Mutex<Option<HashMap<(String, String), Zeroizing<String>>>> =
-    Mutex::new(None);
+static DECRYPTED_CACHE: Mutex<Option<DecryptedCache>> = Mutex::new(None);
 
 // -- Passphrase cache helpers --
 
@@ -191,14 +194,25 @@ pub fn decrypt_token(
 // Interactive prompts
 // =============================================================================
 
-/// Interactively prompt the user to choose an encryption method (passphrase or SSH key)
-/// and collect the necessary input. Returns the method and a string tag for storage.
+/// How a credential is to be encrypted, together with the two values that have
+/// to be written alongside it so it can be decrypted again later.
 ///
-/// The returned tuple is (method, method_tag, ssh_fingerprint):
-/// - method_tag: "passphrase" or "ssh"
-/// - ssh_fingerprint: None for passphrase, Some(path_string) for SSH
-pub fn prompt_encryption_method()
--> Result<(CredentialEncryptionMethod, String, Option<String>), Box<dyn std::error::Error>> {
+/// These three always travel together -- `method_tag` is the string form of
+/// `method` as stored in the `credentials.encryption_method` column, and
+/// `ssh_fingerprint` is only meaningful for the SSH variant -- so they are one
+/// value rather than three parameters.
+pub struct CredentialEncryption {
+    /// The encryption method itself.
+    pub method: CredentialEncryptionMethod,
+    /// Stored in `credentials.encryption_method`: "passphrase" or "ssh".
+    pub method_tag: String,
+    /// `None` for passphrase; the SSH public key path for the SSH variant.
+    pub ssh_fingerprint: Option<String>,
+}
+
+/// Interactively prompt the user to choose an encryption method (passphrase or
+/// SSH key) and collect the necessary input.
+pub fn prompt_encryption_method() -> Result<CredentialEncryption, Box<dyn std::error::Error>> {
     println!("  Choose encryption method:");
     println!("    1) Passphrase (age scrypt)");
     println!("    2) SSH public key");
@@ -226,20 +240,20 @@ pub fn prompt_encryption_method()
         }
 
         let fingerprint = path.to_string_lossy().to_string();
-        Ok((
-            CredentialEncryptionMethod::SshPublicKey(path),
-            "ssh".to_string(),
-            Some(fingerprint),
-        ))
+        Ok(CredentialEncryption {
+            method: CredentialEncryptionMethod::SshPublicKey(path),
+            method_tag: "ssh".to_string(),
+            ssh_fingerprint: Some(fingerprint),
+        })
     } else {
         // Default: passphrase
         let passphrase = prompt_passphrase_with_confirm("  Enter encryption passphrase")?;
         cache_passphrase(&passphrase);
-        Ok((
-            CredentialEncryptionMethod::Passphrase(passphrase),
-            "passphrase".to_string(),
-            None,
-        ))
+        Ok(CredentialEncryption {
+            method: CredentialEncryptionMethod::Passphrase(passphrase),
+            method_tag: "passphrase".to_string(),
+            ssh_fingerprint: None,
+        })
     }
 }
 
@@ -319,19 +333,17 @@ pub fn store_encrypted_credential(
     provider_id: &str,
     credential_key: &str,
     plaintext_value: &str,
-    method: &CredentialEncryptionMethod,
-    method_tag: &str,
-    ssh_fingerprint: Option<&str>,
+    encryption: &CredentialEncryption,
     use_keychain: bool,
     secrets_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let encrypted = encrypt_token(plaintext_value, method)?;
+    let encrypted = encrypt_token(plaintext_value, &encryption.method)?;
     repo.store_credential(
         provider_id,
         credential_key,
         &encrypted,
-        method_tag,
-        ssh_fingerprint,
+        &encryption.method_tag,
+        encryption.ssh_fingerprint.as_deref(),
     )?;
 
     // Also cache in the OS keychain for future invocations

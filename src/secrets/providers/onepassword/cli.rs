@@ -14,6 +14,12 @@ const WRITE_TIMEOUT_SECS: u64 = 60;
 
 pub struct OpCliClient;
 
+impl Default for OpCliClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl OpCliClient {
     pub fn new() -> Self {
         Self
@@ -26,10 +32,10 @@ impl OpCliClient {
             "--format".to_string(),
             "json".to_string(),
         ];
-        match tokio::time::timeout(std::time::Duration::from_secs(30), run_op(args)).await {
-            Ok(Ok(_)) => true,
-            _ => false,
-        }
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(30), run_op(args)).await,
+            Ok(Ok(_))
+        )
     }
 }
 
@@ -401,7 +407,7 @@ impl OpClient for OpCliClient {
         let args = vec!["read".to_string(), reference.to_string()];
         let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(String::from_utf8_lossy(&stdout).trim().to_string())
     }
 
@@ -416,9 +422,9 @@ impl OpClient for OpCliClient {
         ];
         let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_vaults: Vec<OpVault> = parse_op_json(&stdout)
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
+        let op_vaults: Vec<OpVault> =
+            parse_op_json(&stdout).map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(op_vaults.iter().map(op_vault_to_overview).collect())
     }
 
@@ -466,9 +472,9 @@ impl OpClient for OpCliClient {
         ];
         let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_items: Vec<OpItemOverview> = parse_op_json(&stdout)
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
+        let op_items: Vec<OpItemOverview> =
+            parse_op_json(&stdout).map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(op_items
             .iter()
             .map(op_item_overview_to_item_overview)
@@ -492,9 +498,9 @@ impl OpClient for OpCliClient {
         ];
         let stdout = run_op_with_retry(args, READ_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_item: OpItem = parse_op_json(&stdout)
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
+        let op_item: OpItem =
+            parse_op_json(&stdout).map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(op_item_to_item(&op_item))
     }
 
@@ -545,9 +551,9 @@ impl OpClient for OpCliClient {
 
         let stdout = run_op_with_retry(args, WRITE_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
-        let op_item: OpItem = parse_op_json(&stdout)
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
+        let op_item: OpItem =
+            parse_op_json(&stdout).map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(op_item_to_item(&op_item))
     }
 
@@ -577,7 +583,7 @@ impl OpClient for OpCliClient {
 
         run_op_with_retry(args, WRITE_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(())
     }
 
@@ -597,7 +603,7 @@ impl OpClient for OpCliClient {
 
         run_op_with_retry(args, READ_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(())
     }
 
@@ -618,7 +624,7 @@ impl OpClient for OpCliClient {
 
         run_op_with_retry(args, READ_TIMEOUT_SECS)
             .await
-            .map_err(|e| Box::<dyn std::error::Error + Send + Sync>::from(e))?;
+            .map_err(Box::<dyn std::error::Error + Send + Sync>::from)?;
         Ok(())
     }
 

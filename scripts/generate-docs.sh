@@ -6,7 +6,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-OUTPUT="$PROJECT_ROOT/docs/commands.md"
+# Overridable so `make docs-check` can regenerate into a temp file and diff
+# against the committed copy without touching it.
+OUTPUT="${JAWS_DOCS_OUTPUT:-$PROJECT_ROOT/docs/commands.md}"
 
 # Find the jaws binary
 JAWS_BIN=""

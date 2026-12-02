@@ -32,9 +32,11 @@
           f {
             pkgs = import nixpkgs {
               inherit system overlays;
-              config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
-                "1password-cli"
-              ];
+              config.allowUnfreePredicate =
+                pkg:
+                builtins.elem (lib.getName pkg) [
+                  "1password-cli"
+                ];
             };
           }
         );
@@ -103,10 +105,35 @@
         }
         // crossPackages
       );
+
+      # Quality gates. `nix flake check` is the authoritative gate for this
+      # repo -- there is no hosted CI by design, so see nix/checks.nix.
+      checks = forAllSystems (
+        { pkgs }:
+        # `import`, not `callPackage`: callPackage wraps the result in
+        # makeOverridable, which would add `override` and `overrideDerivation`
+        # to the attrset and `nix flake check` would try to build them.
+        import ./nix/checks.nix {
+          inherit pkgs pname self;
+          rustVersion = pkgs.rust-bin.stable.${projectRustVersion}.default;
+          package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        }
+      );
+
+      # `nix fmt` -- formats Rust and Nix in one pass.
+      formatter = forAllSystems (
+        { pkgs }:
+        import ./nix/formatter.nix {
+          inherit pkgs pname;
+          rustVersion = pkgs.rust-bin.stable.${projectRustVersion}.default;
+        }
+      );
+
       devShells = forAllSystems (
         { pkgs }:
         let
-          # Include cross-compilation targets for GoReleaser builds
+          # Cross-compilation targets, so `scripts/release.sh` can build every
+          # published artifact from inside the dev shell.
           rustVersion = pkgs.rust-bin.stable.${projectRustVersion}.default.override {
             targets = [
               "x86_64-unknown-linux-gnu"

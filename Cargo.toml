@@ -13,6 +13,22 @@ path = "src/lib.rs"
 name = "jaws"
 path = "src/main.rs"
 
+# Lints are denied here rather than passed on the command line so that every
+# entry point agrees: `cargo clippy`, `make lint`, `nix flake check` and an
+# editor running clippy via rust-analyzer all see the same rules. Nothing in
+# this repo runs on hosted CI, so the lint set has to live with the code.
+[lints.rust]
+# `unsafe fn` bodies are not implicitly unsafe blocks. Forces each individual
+# unsafe operation to be marked -- relevant to `main::apply_env_overrides` and
+# the 1Password FFI surface, where one `unsafe` keyword would otherwise cover a
+# whole function body.
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+# priority -1 so that a narrower rule -- a per-lint entry added here later, or an
+# `#[allow]` in code with a stated reason -- still wins over the group.
+all = { level = "deny", priority = -1 }
+
 [dependencies]
 aws-config = { version = "1.8.18", default-features = false, features = [
   "behavior-version-latest",

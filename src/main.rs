@@ -4,6 +4,7 @@ use clap::Parser;
 
 use jaws::DbProvider;
 use jaws::cli::{Cli, Commands, ConfigCommands, ProviderCommands};
+use jaws::commands::{RollbackArgs, ServeArgs};
 use jaws::commands::{
     handle_add_provider, handle_clean, handle_clear_cache, handle_connect, handle_create,
     handle_default_command, handle_delete, handle_disconnect, handle_export, handle_import,
@@ -11,6 +12,7 @@ use jaws::commands::{
     handle_pull_inject, handle_push, handle_remove_provider, handle_rollback, handle_save,
     handle_serve, handle_status, handle_sync,
 };
+
 use jaws::config::Config;
 use jaws::db::{SecretRepository, init_db};
 use jaws::secrets::detect_providers;
@@ -277,7 +279,12 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     // One-shot relocation of any legacy `{name}_{hash}_{version}` files into
     // the v6 `secrets/` + `.versions/` layout. Idempotent — does nothing on
     // already-migrated installs.
-    let _ = jaws::secrets::migration::migrate_legacy_layout(&config.secrets_path(), &repo);
+    //
+    // Not `let _ =`: if this fails, the database describes the new layout while
+    // the files are still at their old paths, so every command reports an empty
+    // or broken list instead of an error. Failing here is the only way the user
+    // learns the difference between "no secrets" and "could not find them".
+    jaws::secrets::migration::migrate_legacy_layout(&config.secrets_path(), &repo)?;
 
     // Handle no command - default behavior (edit downloaded secrets)
     if cli.command.is_none() {
@@ -303,15 +310,17 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         return handle_serve(
             &config,
             &repo,
-            &bind,
-            name,
-            generate_token,
-            ca_cert,
-            ca_key,
-            server_cert,
-            server_key,
-            revoke,
-            list_clients,
+            ServeArgs {
+                bind,
+                name,
+                generate_token,
+                ca_cert,
+                ca_key,
+                server_cert,
+                server_key,
+                revoke,
+                list_clients,
+            },
         )
         .await;
     }
@@ -410,11 +419,13 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &config,
                 &repo,
                 &providers,
-                secret_name,
-                version,
-                edit,
-                remote,
-                version_id,
+                RollbackArgs {
+                    secret_name,
+                    version,
+                    edit,
+                    remote,
+                    version_id,
+                },
             )
             .await?;
         }

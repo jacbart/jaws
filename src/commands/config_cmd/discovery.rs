@@ -419,7 +419,10 @@ pub(super) async fn discover_and_add_bitwarden(
                 .iter()
                 .find(|p| p.kind.parse::<ProviderKind>().ok() == Some(ProviderKind::Bitwarden))
                 .map(|p| p.id.clone())
-                .unwrap_or_else(|| "bw".to_string());
+                // No Bitwarden provider configured yet: fall back to the
+                // canonical kind spelling rather than the old "bw" alias, so
+                // the two spellings do not reappear in the credentials table.
+                .unwrap_or_else(|| ProviderKind::Bitwarden.canonical().to_string());
             pending_credentials.push(PendingCredential {
                 provider_id: store_id,
                 credential_key: "token".to_string(),

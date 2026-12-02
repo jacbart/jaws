@@ -36,9 +36,9 @@ pub use log::handle_log;
 pub use preview::handle_preview;
 pub use pull::{handle_pull, handle_pull_inject};
 pub use push::handle_push;
-pub use rollback::handle_rollback;
+pub use rollback::{RollbackArgs, handle_rollback};
 pub use save::handle_save;
-pub use serve::handle_serve;
+pub use serve::{ServeArgs, handle_serve};
 pub use snapshot::{
     check_and_snapshot, is_dirty, print_snapshot_summary, snapshot_all_modified, snapshot_secrets,
 };

@@ -88,6 +88,18 @@ See [Getting Started](docs/getting-started.md) for the full walkthrough.
 - [Architecture](docs/architecture.md) — codebase structure for contributors
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — common issues and fixes
 
+## Contributing
+
+There is no hosted CI. The gate is local, so run it:
+
+```bash
+make hooks    # once per clone: installs pre-commit and pre-push
+make check    # fmt, clippy, tests, docs drift, dependency audit
+nix flake check   # the same, hermetically
+```
+
+See [Quality Gates](docs/development.md#quality-gates) for what each one does.
+
 ## License
 
 [GPL 3.0](LICENSE)

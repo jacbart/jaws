@@ -129,15 +129,27 @@ echo "Updating Cargo.lock..."
 cargo check --all-targets
 
 # 2b. Quality gates. docs/development.md told the reader to run these before a
-# release; the script never did.
+# release; the script never did. These are the same gates as `make check` and
+# the pre-push hook -- spelled out rather than delegating to make, so a release
+# does not depend on make being installed.
 echo "Checking formatting..."
 cargo fmt --all --check
 
 echo "Running clippy..."
-cargo clippy --all-targets
+cargo clippy --all-targets -- -D warnings
 
 echo "Running tests..."
 cargo test
+
+echo "Checking docs/commands.md is current..."
+docs_tmp="$(mktemp)"
+JAWS_DOCS_OUTPUT="$docs_tmp" ./scripts/generate-docs.sh >/dev/null
+if ! diff -u docs/commands.md "$docs_tmp"; then
+	rm -f "$docs_tmp"
+	echo "docs/commands.md is out of date. Run 'make docs' and commit it." >&2
+	exit 1
+fi
+rm -f "$docs_tmp"
 
 echo "Checking dependency licenses and advisories..."
 cargo deny check

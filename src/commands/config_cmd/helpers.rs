@@ -51,7 +51,7 @@ pub(super) fn store_pending_credentials(
         pending_credentials.len()
     );
 
-    let (method, method_tag, ssh_fingerprint) = prompt_encryption_method()?;
+    let encryption = prompt_encryption_method()?;
 
     let secrets_path = config.secrets_path();
     crate::utils::create_dir_restricted(&secrets_path)?;
@@ -65,9 +65,7 @@ pub(super) fn store_pending_credentials(
             &cred.provider_id,
             &cred.credential_key,
             &cred.plaintext_value,
-            &method,
-            &method_tag,
-            ssh_fingerprint.as_deref(),
+            &encryption,
             use_keychain,
             &secrets_path,
         ) {

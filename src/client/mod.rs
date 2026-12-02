@@ -370,6 +370,22 @@ pub fn validate_server_name(server_name: &str) -> Result<(), JawsError> {
     Ok(())
 }
 
+/// Convert a wire `SecretEntry` into a [`SecretRef`].
+///
+/// `api_ref` was added to the proto after the initial release, so a server
+/// older than 1.6 leaves it empty; in that case the display name is the only
+/// thing available and doubles as the API reference. This is also why the
+/// client must not infer the split from `kind()`: a remote 1Password provider
+/// reports `remote:onepassword`, so the old `kind() == "onepassword"` checks
+/// never fired and the delimited blob was stored as both halves.
+fn secret_ref_from_entry(entry: proto::SecretEntry) -> SecretRef {
+    if entry.api_ref.is_empty() {
+        SecretRef::plain(entry.name)
+    } else {
+        SecretRef::new(entry.name, entry.api_ref)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,21 +448,5 @@ mod tests {
         assert!(paths.dir.starts_with(base), "escaped base: {:?}", paths.dir);
         assert_eq!(paths.dir, base.join("clients").join("myserver"));
         assert!(paths.client_key.starts_with(&paths.dir));
-    }
-}
-
-/// Convert a wire `SecretEntry` into a [`SecretRef`].
-///
-/// `api_ref` was added to the proto after the initial release, so a server
-/// older than 1.6 leaves it empty; in that case the display name is the only
-/// thing available and doubles as the API reference. This is also why the
-/// client must not infer the split from `kind()`: a remote 1Password provider
-/// reports `remote:onepassword`, so the old `kind() == "onepassword"` checks
-/// never fired and the delimited blob was stored as both halves.
-fn secret_ref_from_entry(entry: proto::SecretEntry) -> SecretRef {
-    if entry.api_ref.is_empty() {
-        SecretRef::plain(entry.name)
-    } else {
-        SecretRef::new(entry.name, entry.api_ref)
     }
 }

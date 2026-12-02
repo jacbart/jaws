@@ -161,11 +161,11 @@ async fn prompt_delete_scope(
     }
 
     // Remote is always an option (assuming secret exists on provider)
-    if provider_id != "jaws" {
+    if !is_local_provider_id(provider_id) {
         options.push(("remote", "Delete from remote provider only"));
     }
 
-    if has_local && provider_id != "jaws" {
+    if has_local && !is_local_provider_id(provider_id) {
         options.push(("both", "Delete from both local and remote"));
     } else if is_local_provider_id(provider_id) {
         // For jaws provider, "local" is effectively "both" since it's only local
@@ -352,7 +352,9 @@ async fn delete_remote(
             &secret.provider_id,
             &secret.display_name,
         );
-        let _ = repo.delete_secret(secret.id);
+        // Not `let _ =`: this printed "Cleaned up local data" while the row
+        // survived, so the secret reappeared on the next `pull`.
+        repo.delete_secret(secret.id)?;
         if !downloads.is_empty() {
             println!(
                 "Cleaned up local data ({} version record(s))",

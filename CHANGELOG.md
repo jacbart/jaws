@@ -13,6 +13,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `jaws save [name]` — local-only reconciliation. Scans the working dir (or a single secret), creates new download rows for new/changed files, leaves remote providers' rows as `pushed_at = NULL` for later upload.
 - `jaws status` — git-like view of working dir vs DB: new / modified / unpushed / orphan.
 
+- **Local quality gates.** jaws runs no hosted CI by design, so the gate is
+  local and in two layers. `nix flake check` is authoritative — five hermetic
+  derivations in `nix/checks.nix` covering `rustfmt --check`, `clippy -D
+  warnings`, the test suite, `cargo deny check licenses bans sources`, and
+  `nixfmt --check`. A new `Makefile` is the fast front door for the edit loop
+  (`make check`, `fmt`, `lint`, `test`, `audit`, `docs`, `build`, `clean`,
+  `help`), going through `nix develop -c` automatically when `cargo` is not
+  already on `PATH`. `make hooks` installs a pre-commit hook (formatting only,
+  so it stays fast) and a pre-push hook (`make check` in full); both honour
+  `JAWS_SKIP_HOOKS=1`.
+- `nix fmt` now works — `nix/formatter.nix` formats Rust and Nix in one pass.
+  It drives `rustfmt` directly rather than `cargo fmt` so the formatter and the
+  `fmt` check cannot disagree.
+- `make docs-check` fails if `docs/commands.md` no longer matches the binary,
+  and runs as part of `make check` and `scripts/release.sh`. That drift is how
+  the file came to document a `-d` short flag for `jaws create --description`
+  which collided with the global `-d, --debug` and panicked on every debug
+  build.
+- `[lints]` in `Cargo.toml` denies `clippy::all` and `unsafe_op_in_unsafe_fn`,
+  so every entry point — `cargo clippy`, `make lint`, `nix flake check`,
+  rust-analyzer — agrees on one rule set. All 19 pre-existing clippy warnings
+  are cleared.
+- First tests for `src/db/` (`tests/test_db_schema.rs`): schema creation, the
+  full v1 → v6 migration chain with row survival, the `pushed_at` backfill, the
+  legacy filename rewrite and its idempotence, and the two failure modes below.
 ### Dependencies
 
 - **Cleared 13 accumulated security advisories** by updating transitive
@@ -101,6 +126,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A failed database migration could leave the database permanently
+  unopenable.** `migrate()` applied each version's DDL directly, committing as
+  it went, while `set_schema_version` only ran at the very end. A migration that
+  failed partway therefore left the applied `ALTER TABLE`s committed and the
+  recorded version unchanged — so the next open re-entered the same arm, hit
+  `duplicate column name`, and failed identically forever, with no recovery
+  short of hand-editing SQLite. The whole run is now one transaction, so a
+  failed migration is a clean no-op.
+- **A database whose tables ran ahead of its recorded schema version was
+  permanently unopenable.** `create_tables` has always written the latest
+  schema, but `SCHEMA_VERSION` was not always bumped alongside it, so databases
+  exist that record version 2 while already having `downloads.filename`. The
+  v4 -> v5 arm then ran an unconditional `ALTER TABLE downloads ADD COLUMN
+  filename` and failed with `duplicate column name: filename` on every open,
+  forever. Every `ADD COLUMN` step is now conditional, matching the
+  `CREATE TABLE IF NOT EXISTS` the table-creating steps already used.
+- **A database written by a newer jaws was opened silently.** `init_db`
+  branched on `version == 0` and `version < SCHEMA_VERSION`; a higher version
+  matched neither and fell through, handing back the connection so the older
+  binary operated on a schema it did not understand. It is now an explicit
+  error naming both versions.
+- `jaws delete` discarded the result of `repo.delete_secret`, printing
+  "Cleaned up local data" while the row survived and the secret reappeared on
+  the next `pull`.
+- A failed legacy-layout migration was discarded in `main`, so every command
+  reported an empty list instead of an error — the user could not tell "no
+  secrets" from "could not find them".
+- `jaws config init` wrote `jaws.kdl` at the umask default while every later
+  save tightened it to 0600. It now creates it restricted, like every other
+  write.
 - **Remote 1Password providers stored malformed references.** `list_secrets_stream`
   yielded a single `String` holding `"display|||api_ref"`, which three separate
   call sites split apart only when `provider.kind() == "onepassword"`. A provider
@@ -128,6 +183,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The last four `provider_id != "jaws"` string comparisons (`jaws clean`,
+  `jaws delete`) now go through `is_local_provider_id`, so all nine call sites
+  agree and the rule lives in one place. This is a consistency change, not a
+  behaviour change: `is_local_provider_id` deliberately answers `false` for a
+  remote-hosted id like `myserver/jaws`, which is correct at every site — such
+  a secret does have a remote to push to.
+- `jaws config provider add` no longer falls back to the legacy `"bw"` spelling
+  when choosing a provider id for a Bitwarden credential, using the canonical
+  `bitwarden` instead.
 - **Provider "kind" is a type, not a string.** `ProviderKind` in
   `src/config/types.rs` is the single source of truth for accepted spellings,
   the `config init` picker and the "valid kinds" error text. Four

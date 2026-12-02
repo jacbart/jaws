@@ -9,6 +9,32 @@ use crate::debug_eprintln;
 use crate::secrets::detect_providers;
 use crate::server::{self, ServerConfig};
 
+/// Everything `jaws serve` accepts on the command line.
+///
+/// A mirror of the `Commands::Serve` clap variant. These are not nine unrelated
+/// parameters that happened to pile up -- they are one subcommand's arguments,
+/// so they travel as one value.
+pub struct ServeArgs {
+    /// Address to bind to, e.g. `0.0.0.0:9643`.
+    pub bind: String,
+    /// Server name advertised to clients; defaults to the hostname.
+    pub name: Option<String>,
+    /// Print a fresh enrollment token and exit.
+    pub generate_token: bool,
+    /// Override the built-in CA certificate.
+    pub ca_cert: Option<PathBuf>,
+    /// Override the built-in CA private key.
+    pub ca_key: Option<PathBuf>,
+    /// Override the generated server certificate.
+    pub server_cert: Option<PathBuf>,
+    /// Override the generated server private key.
+    pub server_key: Option<PathBuf>,
+    /// Revoke the named client and exit.
+    pub revoke: Option<String>,
+    /// List enrolled clients and exit.
+    pub list_clients: bool,
+}
+
 /// Handle the `jaws serve` command.
 ///
 /// Provider detection is done internally so that sub-modes like
@@ -17,16 +43,19 @@ use crate::server::{self, ServerConfig};
 pub async fn handle_serve(
     config: &Config,
     repo: &SecretRepository,
-    bind: &str,
-    name: Option<String>,
-    generate_token: bool,
-    ca_cert: Option<PathBuf>,
-    ca_key: Option<PathBuf>,
-    server_cert: Option<PathBuf>,
-    server_key: Option<PathBuf>,
-    revoke: Option<String>,
-    list_clients: bool,
+    args: ServeArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let ServeArgs {
+        bind,
+        name,
+        generate_token,
+        ca_cert,
+        ca_key,
+        server_cert,
+        server_key,
+        revoke,
+        list_clients,
+    } = args;
     // Handle --generate-token (quick exit, no providers needed)
     if generate_token {
         server::generate_and_print_token(config, repo)?;
